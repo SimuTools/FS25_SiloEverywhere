@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<modDesc descVersion="116">
+    <author>SimuTools</author>
+    <version>1.0.0.0</version>
+    <title>
+        <en>Silo Everywhere</en>
+        <de>Silo Überall</de>
+    </title>
+    <description>
+        <en><![CDATA[Silo Everywhere
+
+Make silage wherever you want - no bunker silo and nothing to place beforehand.
+Just tip your chaff on the ground, compact the heap, cover it and let the silage ferment.
+
+How it works
+
+Tipping: Simply unload corn or grass chaff on the ground. The heap is detected automatically.
+
+Compacting: Drive over the heap with a tractor, wheel loader or roller.
+The heavier the vehicle and the more often you drive over it, the better the compaction.
+You can see the fill level and the compaction in the help text, just like at a normal bunker silo.
+
+Covering: Stand at the silo and press the R key to cover it
+
+Works with Real Silage
+With Real Silage the silo sacks wear out: each sack can be used 3 times. When you open the silo, the sacks that are still good are put back on pallets.]]></en>
+        <de><![CDATA[Silo Überall
+
+Silage herstellen, wo du willst – ganz ohne Fahrsilo und ohne vorher etwas platzieren zu müssen.
+Kipp dein Häckselgut einfach auf den Boden, verdichte den Haufen, deck ihn ab und lass die Silage gären.
+
+So funktioniert's
+
+Kippen: Lade Mais- oder Grassilagegut einfach auf dem Boden ab. Der Haufen wird automatisch erkannt.
+
+Verdichten: Fahr mit dem Traktor, Radlader oder einer Walze über den Haufen.
+Je schwerer das Fahrzeug und je öfter du darüberfährst, desto besser wird die Verdichtung.
+Füllstand und Verdichtung kannst du wie beim normalen Fahrsilo im Hilfetext sehen.
+
+Abdecken: Stelle dich ans Silo und drücke die Taste R zum Abdecken
+
+Funktioniert mit Real Silage
+Mit Real Silage verschleißen die Silosäcke: Jeder Sack kann 3-mal benutzt werden. Beim Aufdecken des Silos werden die noch brauchbaren Säcke wieder auf Paletten gelegt.]]></de>
+    </description>
+    <iconFilename>icon_SiloEverywhere.dds</iconFilename>
+    <multiplayer supported="true"/>
+    <l10n>
+        <text name="se_cover">
+            <en>Cover silage heap</en>
+            <de>Silagehaufen abdecken</de>
+        </text>
+        <text name="se_open">
+            <en>Open silage heap</en>
+            <de>Silagehaufen aufdecken</de>
+        </text>
+        <text name="se_covered">
+            <en>The heap is covered and ferments now.</en>
+            <de>Der Haufen ist abgedeckt und gärt jetzt.</de>
+        </text>
+        <text name="se_needSacks">
+            <en>Not enough silo sacks nearby: %d needed, %d available. Place pallets with silo sacks next to the heap.</en>
+            <de>Zu wenig Silosäcke in der Nähe: %d nötig, %d vorhanden. Stelle Paletten mit Silosäcken neben den Haufen.</de>
+        </text>
+        <text name="se_sacksReturned">
+            <en>%d silo sacks were put back on pallets.</en>
+            <de>%d Silosäcke wurden wieder auf Paletten gelegt.</de>
+        </text>
+        <text name="se_sacksWorn">
+            <en>%d silo sacks are worn out and were discarded.</en>
+            <de>%d Silosäcke sind verschlissen und wurden entsorgt.</de>
+        </text>
+        <text name="se_needRack">
+            <en>The foil rack has to stand next to the heap to cover it.</en>
+            <de>Zum Abdecken muss das Folien-Gestell am Haufen stehen.</de>
+        </text>
+        <text name="se_needFoil">
+            <en>Missing in the foil rack: %s</en>
+            <de>Im Folien-Gestell fehlt: %s</de>
+        </text>
+        <text name="se_siloFoil">
+            <en>Silo foil</en>
+            <de>Silofolie</de>
+        </text>
+        <text name="se_underFoil">
+            <en>Underlay foil</en>
+            <de>Unterziehfolie</de>
+        </text>
+        <text name="se_spoilReport">
+            <en>%d%% of the silage spoiled because of poor compaction.</en>
+            <de>%d%% der Silage sind durch schlechte Verdichtung verdorben.</de>
+        </text>
+        <text name="se_opened">
+            <en>The heap is opened. The silage is ready.</en>
+            <de>Der Haufen ist aufgedeckt. Die Silage ist fertig.</de>
+        </text>
+    </l10n>
+    <extraSourceFiles>
+        <sourceFile filename="scripts/SiloEverywhere.lua"/>
+        <sourceFile filename="scripts/SiloEverywhereEvents.lua"/>
+    </extraSourceFiles>
+</modDesc>
