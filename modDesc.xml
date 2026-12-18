@@ -18,12 +18,24 @@ Tipping: Simply unload corn or grass chaff on the ground. The heap is detected a
 
 Compacting: Drive over the heap with a tractor, wheel loader or roller.
 The heavier the vehicle and the more often you drive over it, the better the compaction.
+Material tipped on top later is loose: it lowers the compaction of the heap until it has been rolled as well.
 You can see the fill level and the compaction in the help text, just like at a normal bunker silo.
+The edges are compacted along with the rolled area next to them.
 
-Covering: Stand at the silo and press the R key to cover it
+Covering: Stand at the silo and press the R key to cover it (from 98 % compaction). You are asked once more before the tarp goes on.
+While the heap is still fermenting you can take the tarp off again with R. The fermentation is lost then, the heap is raw material again (the compaction stays).
+
+Silo frame
+Press Ctrl+R at the heap to put a frame around it and adjust it with the numpad.
+Ctrl+R also works without a heap: the frame is placed in front of you, so you can set up the silo before the first load is tipped.
+The console command seShowFrames hides or shows the line of confirmed frames.
 
 Works with Real Silage
-With Real Silage the silo sacks wear out: each sack can be used 3 times. When you open the silo, the sacks that are still good are put back on pallets.]]></en>
+With Real Silage the silo sacks wear out: each sack can be used 3 times. When you open the silo, the sacks that are still good are put back on pallets.
+
+Compatible with Advanced Silage Types
+
+Map fruits: the mod reads what the bunker silos of the map turn into silage and also finds map fill types by name (e.g. GRASS_WINDROW -> SILO_GRASS). The console command seMappings shows the active list.]]></en>
         <de><![CDATA[Silo Überall
 
 Silage herstellen, wo du willst – ganz ohne Fahrsilo und ohne vorher etwas platzieren zu müssen.
@@ -35,12 +47,24 @@ Kippen: Lade Mais- oder Grassilagegut einfach auf dem Boden ab. Der Haufen wird 
 
 Verdichten: Fahr mit dem Traktor, Radlader oder einer Walze über den Haufen.
 Je schwerer das Fahrzeug und je öfter du darüberfährst, desto besser wird die Verdichtung.
+Später nachgekipptes Material ist lose: Es senkt die Verdichtung des Haufens, bis es ebenfalls festgewalzt ist.
 Füllstand und Verdichtung kannst du wie beim normalen Fahrsilo im Hilfetext sehen.
+Die Ränder werden mit der gewalzten Fläche daneben mitverdichtet.
 
-Abdecken: Stelle dich ans Silo und drücke die Taste R zum Abdecken
+Abdecken: Stelle dich ans Silo und drücke die Taste R zum Abdecken (ab 98 % Verdichtung). Vor dem Abdecken wirst du noch einmal gefragt.
+Solange der Haufen noch gärt, kannst du die Plane mit R wieder abnehmen. Die Gärung geht dabei verloren, der Haufen ist wieder Rohmaterial (die Verdichtung bleibt).
+
+Silo-Rahmen
+Mit Strg+R am Haufen setzt du einen Rahmen darum und passt ihn mit dem Ziffernblock an.
+Strg+R geht auch ohne Haufen: Der Rahmen erscheint vor dir, so kannst du das Silo schon vor der ersten Fuhre anlegen.
+Mit dem Konsolenbefehl seShowFrames blendest du die Linie bestätigter Rahmen aus oder ein.
 
 Funktioniert mit Real Silage
-Mit Real Silage verschleißen die Silosäcke: Jeder Sack kann 3-mal benutzt werden. Beim Aufdecken des Silos werden die noch brauchbaren Säcke wieder auf Paletten gelegt.]]></de>
+Mit Real Silage verschleißen die Silosäcke: Jeder Sack kann 3-mal benutzt werden. Beim Aufdecken des Silos werden die noch brauchbaren Säcke wieder auf Paletten gelegt.
+
+Kompatibel mit Erweiterte Silagearten
+
+Kartenfrüchte: Die Mod liest aus den Fahrsilos der Karte, was dort zu Silage wird, und erkennt Kartenfülltypen auch am Namen (z. B. GRASS_WINDROW -> SILO_GRASS). Der Konsolenbefehl seMappings zeigt die aktive Liste.]]></de>
     </description>
     <iconFilename>icon_SiloEverywhere.dds</iconFilename>
     <multiplayer supported="true"/>
@@ -52,6 +76,22 @@ Mit Real Silage verschleißen die Silosäcke: Jeder Sack kann 3-mal benutzt werd
         <text name="se_open">
             <en>Open silage heap</en>
             <de>Silagehaufen aufdecken</de>
+        </text>
+        <text name="se_coverConfirm">
+            <en>Really cover this heap (%s, %s)? It turns into %s. If the tarp is taken off before fermentation is finished, the fermentation is lost.</en>
+            <de>Diesen Haufen wirklich abdecken (%s, %s)? Daraus wird %s. Wird die Plane vor dem Ende der Gärung wieder abgenommen, geht die Gärung verloren.</de>
+        </text>
+        <text name="se_uncover">
+            <en>Take tarp off (cancel fermentation)</en>
+            <de>Plane abnehmen (Gärung abbrechen)</de>
+        </text>
+        <text name="se_uncoverConfirm">
+            <en>The heap is still fermenting (%d%%). Really take the tarp off? The fermentation is lost and the heap is raw material again.</en>
+            <de>Der Haufen gärt noch (%d%%). Plane wirklich abnehmen? Die Gärung geht verloren und der Haufen ist wieder Rohmaterial.</de>
+        </text>
+        <text name="se_uncovered">
+            <en>The tarp is off. The fermentation was cancelled, the heap is raw material again.</en>
+            <de>Die Plane ist ab. Die Gärung wurde abgebrochen, der Haufen ist wieder Rohmaterial.</de>
         </text>
         <text name="se_covered">
             <en>The heap is covered and ferments now.</en>
@@ -93,9 +133,182 @@ Mit Real Silage verschleißen die Silosäcke: Jeder Sack kann 3-mal benutzt werd
             <en>The heap is opened. The silage is ready.</en>
             <de>Der Haufen ist aufgedeckt. Die Silage ist fertig.</de>
         </text>
+        <text name="se_frameSet">
+            <en>Silo frame set: the heap stays inside the frame.</en>
+            <de>Silo-Rahmen gesetzt: Der Haufen bleibt im Rahmen.</de>
+        </text>
+        <text name="se_frameDeleted">
+            <en>Silo frame deleted.</en>
+            <de>Silo-Rahmen gelöscht.</de>
+        </text>
+        <text name="input_SE_FRAME">
+            <en>Silo frame: set / edit / cancel</en>
+            <de>Silo-Rahmen: setzen / bearbeiten / abbrechen</de>
+        </text>
+        <text name="input_SE_FRAME_LEN_UP">
+            <en>Silo frame: longer</en>
+            <de>Silo-Rahmen: länger</de>
+        </text>
+        <text name="input_SE_FRAME_LEN_DOWN">
+            <en>Silo frame: shorter</en>
+            <de>Silo-Rahmen: kürzer</de>
+        </text>
+        <text name="input_SE_FRAME_WID_UP">
+            <en>Silo frame: wider</en>
+            <de>Silo-Rahmen: breiter</de>
+        </text>
+        <text name="input_SE_FRAME_WID_DOWN">
+            <en>Silo frame: narrower</en>
+            <de>Silo-Rahmen: schmaler</de>
+        </text>
+        <text name="input_SE_FRAME_ROT_LEFT">
+            <en>Silo frame: rotate left</en>
+            <de>Silo-Rahmen: nach links drehen</de>
+        </text>
+        <text name="input_SE_FRAME_ROT_RIGHT">
+            <en>Silo frame: rotate right</en>
+            <de>Silo-Rahmen: nach rechts drehen</de>
+        </text>
+        <text name="input_SE_FRAME_MOVE_FWD">
+            <en>Silo frame: move forward</en>
+            <de>Silo-Rahmen: nach vorn schieben</de>
+        </text>
+        <text name="input_SE_FRAME_MOVE_BACK">
+            <en>Silo frame: move back</en>
+            <de>Silo-Rahmen: nach hinten schieben</de>
+        </text>
+        <text name="input_SE_FRAME_SIDE_LEFT">
+            <en>Silo frame: move left</en>
+            <de>Silo-Rahmen: nach links schieben</de>
+        </text>
+        <text name="input_SE_FRAME_SIDE_RIGHT">
+            <en>Silo frame: move right</en>
+            <de>Silo-Rahmen: nach rechts schieben</de>
+        </text>
+        <text name="input_SE_FRAME_FIT">
+            <en>Silo frame: fit to heap</en>
+            <de>Silo-Rahmen: an Haufen anpassen</de>
+        </text>
+        <text name="input_SE_FRAME_CONFIRM">
+            <en>Silo frame: confirm</en>
+            <de>Silo-Rahmen: übernehmen</de>
+        </text>
+        <text name="input_SE_FRAME_DELETE">
+            <en>Silo frame: delete</en>
+            <de>Silo-Rahmen: löschen</de>
+        </text>
+        <text name="se_hTitle">
+            <en>Silo frame %.1f m x %.1f m</en>
+            <de>Silo-Rahmen %.1f m x %.1f m</de>
+        </text>
+        <text name="se_hLen">
+            <en>length</en>
+            <de>Länge</de>
+        </text>
+        <text name="se_hWid">
+            <en>width</en>
+            <de>Breite</de>
+        </text>
+        <text name="se_hRot">
+            <en>rotate</en>
+            <de>drehen</de>
+        </text>
+        <text name="se_hMove">
+            <en>back/forward</en>
+            <de>zurück/vor</de>
+        </text>
+        <text name="se_hSide">
+            <en>sideways</en>
+            <de>seitlich</de>
+        </text>
+        <text name="se_hFit">
+            <en>fit to heap</en>
+            <de>an Haufen anpassen</de>
+        </text>
+        <text name="se_hConfirm">
+            <en>confirm</en>
+            <de>übernehmen</de>
+        </text>
+        <text name="se_hDelete">
+            <en>delete</en>
+            <de>löschen</de>
+        </text>
+        <text name="se_hCancel">
+            <en>cancel</en>
+            <de>abbrechen</de>
+        </text>
+        <text name="se_kNum">
+            <en>Num</en>
+            <de>Num</de>
+        </text>
+        <text name="se_kCtrl">
+            <en>Ctrl</en>
+            <de>Strg</de>
+        </text>
     </l10n>
     <extraSourceFiles>
+        <sourceFile filename="scripts/SiloEverywhereFrames.lua"/>
         <sourceFile filename="scripts/SiloEverywhere.lua"/>
         <sourceFile filename="scripts/SiloEverywhereEvents.lua"/>
     </extraSourceFiles>
+    <actions>
+        <action name="SE_FRAME" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_LEN_UP" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_LEN_DOWN" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_WID_UP" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_WID_DOWN" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_ROT_LEFT" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_ROT_RIGHT" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_MOVE_FWD" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_MOVE_BACK" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_SIDE_LEFT" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_SIDE_RIGHT" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_FIT" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_CONFIRM" category="PLAYER" axisType="HALF"/>
+        <action name="SE_FRAME_DELETE" category="PLAYER" axisType="HALF"/>
+    </actions>
+    <inputBinding>
+        <actionBinding action="SE_FRAME">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_r"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_LEN_UP">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_6"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_LEN_DOWN">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_4"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_WID_UP">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_8"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_WID_DOWN">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_2"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_ROT_LEFT">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_7"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_ROT_RIGHT">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_9"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_MOVE_FWD">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_plus"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_MOVE_BACK">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_minus"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_SIDE_LEFT">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_1"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_SIDE_RIGHT">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_3"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_FIT">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_5"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_CONFIRM">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_multiply"/>
+        </actionBinding>
+        <actionBinding action="SE_FRAME_DELETE">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_KP_period"/>
+        </actionBinding>
+    </inputBinding>
 </modDesc>

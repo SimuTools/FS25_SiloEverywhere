@@ -19,11 +19,34 @@ SiloEverywhere.INFO_RADIUS = 12
 SiloEverywhere.INFO_HOLD = 1500
 SiloEverywhere.INFO_INTERVAL = 500
 SiloEverywhere.INFO_MAX_CELLS = 5000
-SiloEverywhere.COVER_MIN = 0.999
+SiloEverywhere.INFO_GAP = 2            -- help text: gaps up to 2 m still count as one heap
+SiloEverywhere.COVER_MIN = 0.98
+SiloEverywhere.COVER_MIN_HEIGHT = 1.0  -- m: without a frame a heap must be at least this high before "cover" is offered (swaths are lower)
+SiloEverywhere.COVER_MIN_VOLUME = 10   -- m3 (visible volume): smaller heaps can't be covered
+SiloEverywhere.GROUND_SCALE = {}       -- liters -> visible height per fill type (fillToGroundScale of the density map height type)
+SiloEverywhere.AST = "FS25_AdvancedSilageTypes"
+
+-- what ferments into what. A line is only used if its output fill type exists (base game, Advanced Silage Types,
+-- MaizePlus, map fill types); input types that don't exist are skipped. Without these mods only CHAFF and
+-- GRASS_WINDROW -> SILAGE are left, like before. The table of Advanced Silage Types (g_bunkerSiloExtension.luaMappings)
+-- is merged on top, so its own additions work here as well.
+SiloEverywhere.SILAGE_MAPPINGS = {
+    { inputs = { "CHAFF" }, output = "SILAGE" },
+    { inputs = { "GRASS_WINDROW", "SILO_GRASS" }, output = "GRASS_FERMENTED", fallback = "SILAGE" },
+    { inputs = { "ALFALFA_WINDROW", "SILO_ALFALFA" }, output = "ALFALFA_FERMENTED" },
+    { inputs = { "CLOVER_WINDROW", "SILO_CLOVER" }, output = "CLOVER_FERMENTED" },
+    { inputs = { "CHOPPEDMAIZE" }, output = "CHOPPEDMAIZE_FERMENTED" },
+    { inputs = { "CCMRAW" }, output = "CCM" },
+    { inputs = { "COMPOSTRAW" }, output = "COMPOST" },
+}
+SiloEverywhere.inputTypes = nil        -- list of input fill type indices (built on first use)
+SiloEverywhere.outputOf = {}           -- input fill type index -> output fill type index
 SiloEverywhere.SYNC_INTERVAL = 2000
 SiloEverywhere.SYNC_RESEND = 10000
 SiloEverywhere.SYNC_MAX_CELLS = 4000
 SiloEverywhere.SILO_MARGIN = 0.5
+SiloEverywhere.INHERIT = 0.9
+SiloEverywhere.LATERAL = 0.25          -- per scan visit: open cell moves this share towards its best compacted neighbour
 SiloEverywhere.SACKS_PER_METER = 1.5
 SiloEverywhere.SACK_SEARCH_EXTRA = 20
 SiloEverywhere.SACK_MAX_USES = 3
@@ -106,8 +129,208 @@ local function getFillLevel(fillType, ix, iz)
     return level or 0
 end
 
+local function getFillTypeIndex(name)
+    if type(name) ~= "string" or name == "" or g_fillTypeManager == nil then
+        return nil
+    end
+    return g_fillTypeManager:getFillTypeIndexByName(string.upper(name))
+end
+
+-- Who decides what ferments into what (first claim wins, in this order):
+--   1 "ast"   Advanced Silage Types (g_bunkerSiloExtension.luaMappings) - it rebuilds the silos itself
+--   2 "silo"  bunker silos of the map / placed silos: a type the silo takes directly as its inputFillType -> outputFillType
+--   3 "fest"  SILAGE_MAPPINGS above
+--   4 "name"  map fill types found by name: X_WINDROW / CHOPPEDX -> SILO_X, X_FERMENTED, X_SILAGE
+--      (then the fallbacks of the built-in table, e.g. GRASS_WINDROW -> SILAGE)
+--   5 "silo~" types a silo only accepts and converts to its input first (vanilla: grass -> chaff -> silage), fill gaps only
+-- A fill type that is the output of a line is never used as an input (maps where SILO_GRASS is the fermented grass).
+-- Dry material (hay, straw) never ferments.
+SiloEverywhere.mappingSource = {}
+SiloEverywhere.mappingText = nil
+
+local function isDryName(name)
+    return name == nil or name:sub(1, 3) == "DRY" or name:find("STRAW", 1, true) ~= nil or name:find("HAY", 1, true) ~= nil
+end
+
+function SiloEverywhere.buildMappings()
+    local outputOf, order, source, isOutput = {}, {}, {}, {}
+    local heightManager = g_densityMapHeightManager
+    local canCheck = heightManager ~= nil and heightManager:getDensityMapHeightTypeByFillTypeIndex(FillType.CHAFF) ~= nil
+    -- a silage type only counts if it can lie on the ground, otherwise opening the heap would lose the material
+    local function onGround(fillTypeIndex)
+        return fillTypeIndex ~= nil and (not canCheck or heightManager:getDensityMapHeightTypeByFillTypeIndex(fillTypeIndex) ~= nil)
+    end
+    local function nameOf(index)
+        return g_fillTypeManager ~= nil and g_fillTypeManager:getFillTypeNameByIndex(index) or nil
+    end
+    local function addIndex(input, output, src)
+        if input == nil or output == nil or input == output or outputOf[input] ~= nil or isOutput[input] then
+            return
+        end
+        if outputOf[output] ~= nil then          -- output is already an input of a stronger line
+            return
+        end
+        if isDryName(nameOf(input)) then
+            return
+        end
+        order[#order + 1] = input
+        outputOf[input] = output
+        source[input] = src
+        isOutput[output] = true
+    end
+    local function add(inputNames, outputName, fallbackName, src)
+        local output = getFillTypeIndex(outputName)
+        if not onGround(output) then
+            output = getFillTypeIndex(fallbackName)
+            if not onGround(output) then
+                return
+            end
+        end
+        for _, name in ipairs(inputNames) do
+            addIndex(getFillTypeIndex(name), output, src)
+        end
+    end
+
+    -- 1 Advanced Silage Types
+    local extension = g_bunkerSiloExtension
+    if type(extension) == "table" and type(extension.luaMappings) == "table" then
+        for _, mapping in ipairs(extension.luaMappings) do
+            if type(mapping) == "table" then
+                local names = {}
+                for _, name in ipairs(type(mapping.extraFillTypes) == "table" and mapping.extraFillTypes or {}) do
+                    names[#names + 1] = name
+                end
+                names[#names + 1] = mapping.input
+                add(names, mapping.output, nil, "ast")
+            end
+        end
+    end
+    -- 2 + 5 bunker silos (map and placed)
+    local weak = {}
+    for _, silo in ipairs(SiloEverywhere.silos) do
+        local input, output = silo.inputFillType, silo.outputFillType
+        if input ~= nil and onGround(output) then
+            addIndex(input, output, "silo")
+            for fillType, accepted in pairs(silo.acceptedFillTypes or {}) do
+                if accepted and fillType ~= input then
+                    weak[#weak + 1] = { fillType, output }
+                end
+            end
+        end
+    end
+    -- 3 built-in table (without fallback: a map type found by name beats the plain SILAGE fallback)
+    for _, mapping in ipairs(SiloEverywhere.SILAGE_MAPPINGS) do
+        add(mapping.inputs, mapping.output, nil, "fest")
+    end
+    -- 4 map fill types by name
+    if g_fillTypeManager ~= nil and g_fillTypeManager.fillTypes ~= nil then
+        for _, fillType in ipairs(g_fillTypeManager.fillTypes) do
+            local name = fillType.name
+            local base = nil
+            if type(name) == "string" then
+                if name:sub(-8) == "_WINDROW" then
+                    base = name:sub(1, -9)
+                elseif name:sub(1, 7) == "CHOPPED" and #name > 7 then
+                    base = name:sub(8)
+                end
+            end
+            if base ~= nil and base ~= "" then
+                for _, candidate in ipairs({ "SILO_" .. base, base .. "_FERMENTED", name .. "_FERMENTED", base .. "_SILAGE", base .. "SILAGE" }) do
+                    local output = getFillTypeIndex(candidate)
+                    if output ~= nil and onGround(output) then
+                        addIndex(fillType.index, output, "name")
+                        break
+                    end
+                end
+            end
+        end
+    end
+    -- 4b fallbacks of the built-in table (GRASS_WINDROW -> SILAGE without Advanced Silage Types)
+    for _, mapping in ipairs(SiloEverywhere.SILAGE_MAPPINGS) do
+        if mapping.fallback ~= nil then
+            add(mapping.inputs, mapping.fallback, nil, "fest")
+        end
+    end
+    -- 5 only accepted by a silo
+    for _, w in ipairs(weak) do
+        addIndex(w[1], w[2], "silo~")
+    end
+
+    SiloEverywhere.outputOf = outputOf
+    SiloEverywhere.inputTypes = order
+    SiloEverywhere.mappingSource = source
+    -- write the table to the log when it changed (map/placed silos load after the mod)
+    local lines = {}
+    for _, input in ipairs(order) do
+        lines[#lines + 1] = string.format("  %s -> %s (%s)", tostring(nameOf(input)), tostring(nameOf(outputOf[input])), source[input])
+    end
+    local text = table.concat(lines, "\n")
+    if text ~= SiloEverywhere.mappingText then
+        SiloEverywhere.mappingText = text
+        Logging.info("SiloEverywhere: fermenting on open ground (%d silos found):\n%s", #SiloEverywhere.silos, text)
+    end
+end
+
+function SiloEverywhere:consoleMappings()
+    SiloEverywhere.buildMappings()
+    return "SiloEverywhere mappings (ast = Advanced Silage Types, silo = bunker silo, fest = built in, name = found by name, silo~ = accepted by a silo):\n" .. tostring(SiloEverywhere.mappingText)
+end
+
 local function getInputTypes()
-    return { FillType.CHAFF, FillType.GRASS_WINDROW }
+    if SiloEverywhere.inputTypes == nil then
+        SiloEverywhere.buildMappings()
+    end
+    return SiloEverywhere.inputTypes
+end
+SiloEverywhere.getInputTypes = getInputTypes
+
+local function isInputType(fillType)
+    if SiloEverywhere.inputTypes == nil then
+        SiloEverywhere.buildMappings()
+    end
+    return fillType ~= nil and SiloEverywhere.outputOf[fillType] ~= nil
+end
+
+-- visible volume in m3 of a fill level in liters (grass swath is loose: 1000 l of grass are 6 m3 on the ground, chaff 1 m3)
+local function getGroundScale(fillType)
+    local scale = SiloEverywhere.GROUND_SCALE[fillType]
+    if scale == nil then
+        local heightType = g_densityMapHeightManager ~= nil and g_densityMapHeightManager:getDensityMapHeightTypeByFillTypeIndex(fillType) or nil
+        scale = heightType ~= nil and tonumber(heightType.fillToGroundScale) or nil
+        if scale == nil or scale <= 0 then
+            local name = g_fillTypeManager ~= nil and g_fillTypeManager:getFillTypeNameByIndex(fillType) or nil
+            scale = (fillType == FillType.GRASS_WINDROW or (type(name) == "string" and name:sub(-8) == "_WINDROW")) and 6 or 1
+        end
+        SiloEverywhere.GROUND_SCALE[fillType] = scale
+    end
+    return scale
+end
+SiloEverywhere.getGroundScale = getGroundScale
+
+-- silage type a covered / opened cell turns into (old savegames: SILAGE)
+local function getCellOutput(cell)
+    return cell.o or FillType.SILAGE
+end
+SiloEverywhere.getCellOutput = getCellOutput
+
+-- raw material a covered cell turns back into when the tarp comes off before fermentation is done
+-- (cell.i, set when covering; older saves: first input that ferments into the cell's output, else chaff)
+local function getCellInput(cell)
+    if cell.i ~= nil then
+        return cell.i
+    end
+    local output = getCellOutput(cell)
+    for _, input in ipairs(getInputTypes()) do
+        if SiloEverywhere.outputOf[input] == output then
+            return input
+        end
+    end
+    return FillType.CHAFF
+end
+
+-- swaths laid by mowers, tedders and rakes are no silage heaps (forage harvesters / loader wagons still count)
+local function isSwathVehicle(vehicle)
+    return type(vehicle) == "table" and (vehicle.spec_mower ~= nil or vehicle.spec_tedder ~= nil or vehicle.spec_windrower ~= nil)
 end
 
 local function getChaffLevel(ix, iz)
@@ -120,7 +343,7 @@ end
 
 local function getCellFillType(cell)
     if cell.state == SiloEverywhere.STATE_SILAGE then
-        return FillType.SILAGE
+        return getCellOutput(cell)
     elseif cell.state == SiloEverywhere.STATE_OPEN then
         return FillType.CHAFF
     end
@@ -194,20 +417,20 @@ function SiloEverywhere.applySnapshot(list)
     SiloEverywhere.keysDirty = true
 end
 
-function SiloEverywhere.queueTip(x, z)
+function SiloEverywhere.queueTip(x, z, fillType)
     if g_server == nil then
         return
     end
     local ix, iz = toCell(x, z)
-    SiloEverywhere.pendingTips[cellKey(ix, iz)] = { ix = ix, iz = iz }
+    SiloEverywhere.pendingTips[cellKey(ix, iz)] = { ix = ix, iz = iz, fillType = fillType }
 end
 
 local originalTip = DensityMapHeightUtil.tipToGroundAroundLine
 DensityMapHeightUtil.tipToGroundAroundLine = function(vehicle, amount, fillType, sx, sy, sz, ex, ey, ez, ...)
     local dropped, lineOffset = originalTip(vehicle, amount, fillType, sx, sy, sz, ex, ey, ez, ...)
-    if (fillType == FillType.CHAFF or fillType == FillType.GRASS_WINDROW)
-        and amount ~= nil and amount > 0 and dropped ~= nil and dropped > 0 then
-        SiloEverywhere.queueTip(ex, ez)
+    if not SiloEverywhere.isPulling and amount ~= nil and amount > 0 and dropped ~= nil and dropped > 0
+        and isInputType(fillType) and not isSwathVehicle(vehicle) then
+        SiloEverywhere.queueTip(ex, ez, fillType)
     end
     return dropped, lineOffset
 end
@@ -219,8 +442,17 @@ function SiloEverywhere.processTips()
         for dx = -reach, reach do
             for dz = -reach, reach do
                 local ix, iz = tip.ix + dx, tip.iz + dz
-                if SiloEverywhere.cells[cellKey(ix, iz)] == nil and getChaffLevel(ix, iz) >= SiloEverywhere.MIN_LEVEL then
-                    SiloEverywhere.addCell(ix, iz, 0)
+                local existing = SiloEverywhere.cells[cellKey(ix, iz)]
+                if existing ~= nil then
+                    if existing.state == SiloEverywhere.STATE_OPEN then
+                        existing.fresh = true                                 -- new material on top: see scan (it is not compacted yet)
+                    end
+                else
+                    -- only the tipped type is checked here (one density query per cell while unloading)
+                    local level = tip.fillType ~= nil and getFillLevel(tip.fillType, ix, iz) or getChaffLevel(ix, iz)
+                    if level >= SiloEverywhere.MIN_LEVEL then
+                        SiloEverywhere.addCell(ix, iz, 0)
+                    end
                 end
             end
         end
@@ -259,11 +491,41 @@ function SiloEverywhere.scan()
                 if math.abs(cell.level - level) >= 1 then
                     markDirty()
                 end
+                if cell.fresh then
+                    -- freshly tipped material is loose: the compaction is the fill-weighted mean of the old (compacted) and the new (0 %) layer
+                    cell.fresh = nil
+                    if cell.state == SiloEverywhere.STATE_OPEN and cell.level > 0 and level > cell.level + 1 then
+                        cell.v = cell.v * cell.level / level
+                        markDirty()
+                    end
+                end
                 cell.level = level
+                if cell.state == SiloEverywhere.STATE_OPEN and cell.v < 1 then
+                    -- lateral compaction: the edge next to the frame wall is pressed by the rolled neighbours (wheels can't reach it).
+                    -- Only edge cells (a neighbour without material): inside the heap new material has to be rolled again.
+                    local best, isEdge = 0, false
+                    for _, n in ipairs(NEIGHBOURS) do
+                        local nb = SiloEverywhere.cells[cellKey(cell.ix + n[1], cell.iz + n[2])]
+                        if nb == nil then
+                            isEdge = true
+                        elseif nb.state == SiloEverywhere.STATE_OPEN and nb.v > best then
+                            best = nb.v
+                        end
+                    end
+                    if isEdge and best > cell.v then
+                        cell.v = math.min(1, cell.v + (best - cell.v) * SiloEverywhere.LATERAL)
+                        if best - cell.v < 0.005 then
+                            cell.v = best
+                        end
+                        markDirty()
+                    end
+                end
                 for _, n in ipairs(NEIGHBOURS) do
                     local ix, iz = cell.ix + n[1], cell.iz + n[2]
                     if SiloEverywhere.cells[cellKey(ix, iz)] == nil and getChaffLevel(ix, iz) >= SiloEverywhere.MIN_LEVEL then
-                        SiloEverywhere.addCell(ix, iz, 0)
+                        -- material that slid off this cell (spreading while rolling) keeps its compaction instead of starting at 0
+                        local inherit = cell.state == SiloEverywhere.STATE_OPEN and cell.v * SiloEverywhere.INHERIT or 0
+                        SiloEverywhere.addCell(ix, iz, inherit)
                     end
                 end
             end
@@ -373,6 +635,18 @@ function SiloEverywhere.save()
         setXMLInt(xml, key .. "#v", math.floor(cell.v * 255 + 0.5))
         setXMLInt(xml, key .. "#s", cell.state)
         setXMLFloat(xml, key .. "#f", cell.ferm)
+        if cell.o ~= nil then
+            local fillType = g_fillTypeManager:getFillTypeByIndex(cell.o)
+            if fillType ~= nil then
+                setXMLString(xml, key .. "#o", fillType.name)
+            end
+        end
+        if cell.i ~= nil and cell.state == SiloEverywhere.STATE_COVERED then
+            local fillType = g_fillTypeManager:getFillTypeByIndex(cell.i)
+            if fillType ~= nil then
+                setXMLString(xml, key .. "#i", fillType.name)
+            end
+        end
         if cell.g ~= nil and SiloEverywhere.groups[cell.g] ~= nil then
             setXMLInt(xml, key .. "#g", cell.g)
             used[cell.g] = true
@@ -414,6 +688,7 @@ function SiloEverywhere.save()
             wearIndex = wearIndex + 1
         end
     end
+    SiloEverywhereFrames.save(xml)
     saveXMLFile(xml)
     delete(xml)
 end
@@ -441,6 +716,17 @@ function SiloEverywhere.load()
         local cell = SiloEverywhere.cells[cellKey(ix, iz)]
         if groupId ~= nil and cell ~= nil then
             cell.g = groupId
+        end
+        local outputName = getXMLString(xml, key .. "#o")
+        if outputName ~= nil and cell ~= nil then
+            -- silage type of a mod that is no longer active: plain silage (the tarp / ground layer stays usable)
+            local output = getFillTypeIndex(outputName)
+            cell.o = output ~= FillType.SILAGE and output or nil
+        end
+        local inputName = getXMLString(xml, key .. "#i")
+        if inputName ~= nil and cell ~= nil then
+            local input = getFillTypeIndex(inputName)
+            cell.i = isInputType(input) and input or nil
         end
         index = index + 1
     end
@@ -484,6 +770,7 @@ function SiloEverywhere.load()
         SiloEverywhere.wear[id] = getXMLInt(xml, wearKey .. "#uses") or 0
         index = index + 1
     end
+    SiloEverywhereFrames.load(xml)
     delete(xml)
 end
 
@@ -530,6 +817,48 @@ function SiloEverywhere.getPile(startKey)
     return queue
 end
 
+-- heap for the help text: like getPile, but small gaps (up to INFO_GAP cells) are bridged, so a heap with a thin spot
+-- (or a client that only got part of the cells in multiplayer) still counts as one heap
+function SiloEverywhere.getInfoPile(startKey)
+    local start = SiloEverywhere.cells[startKey]
+    if start == nil then
+        return {}
+    end
+
+    local gap = SiloEverywhere.INFO_GAP + 1                              -- reach: INFO_GAP empty cells in between
+    local visited = { [startKey] = true }
+    local queue = { start }
+    local head = 1
+    while queue[head] ~= nil and head <= SiloEverywhere.INFO_MAX_CELLS do
+        local cell = queue[head]
+        head = head + 1
+        for dx = -gap, gap do
+            for dz = -gap, gap do
+                local key = cellKey(cell.ix + dx, cell.iz + dz)
+                local neighbour = SiloEverywhere.cells[key]
+                if neighbour ~= nil and not visited[key] then
+                    visited[key] = true
+                    queue[#queue + 1] = neighbour
+                end
+            end
+        end
+    end
+    return queue
+end
+
+-- frame the help text belongs to: the one the player / vehicle is in, else the one around the nearest heap cell
+local function getInfoFrame(refX, refZ, cellX, cellZ)
+    local frames = SiloEverywhereFrames
+    if frames == nil or frames.getFrameAt == nil then
+        return nil
+    end
+    local _, frame = frames.getFrameAt(refX, refZ, 2)
+    if frame == nil then
+        _, frame = frames.getFrameAt(cellX, cellZ, 0.5)
+    end
+    return frame
+end
+
 function SiloEverywhere.getFermentHours()
     local environment = g_currentMission ~= nil and g_currentMission.environment or nil
     return 24 * ((environment ~= nil and environment.daysPerPeriod) or 1)
@@ -553,21 +882,51 @@ function SiloEverywhere.computeInfo()
         return nil
     end
 
+    -- with a frame the whole frame is the heap: all cells inside count and the amount is measured over the frame area
+    -- (independent of how the heap cells are connected - in multiplayer the client only gets part of them)
+    local frame = getInfoFrame(refX, refZ, nearestX, nearestZ)
+    local pile = {}
+    if frame ~= nil then
+        for _, cell in pairs(SiloEverywhere.cells) do
+            if SiloEverywhereFrames.isInside(frame, (cell.ix + 0.5) * c, (cell.iz + 0.5) * c, 0.5) then
+                pile[#pile + 1] = cell
+            end
+        end
+    end
+    if #pile == 0 then
+        frame = nil
+        pile = SiloEverywhere.getInfoPile(nearest)
+    end
+
     local count = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
     local sumV, sumFerm, countV = 0, 0, 0
+    local peak = 0
+    local outputs = {}
     local minX, minZ, maxX, maxZ = math.huge, math.huge, -math.huge, -math.huge
-    local pile = SiloEverywhere.getPile(nearest)
     for _, cell in ipairs(pile) do
         count[cell.state] = count[cell.state] + 1
         minX, maxX = math.min(minX, cell.ix), math.max(maxX, cell.ix)
         minZ, maxZ = math.min(minZ, cell.iz), math.max(maxZ, cell.iz)
         if cell.state == SiloEverywhere.STATE_OPEN then
+            peak = math.max(peak, cell.level)
             if cell.level >= SiloEverywhere.FRINGE_LEVEL then
-                sumV = sumV + cell.v
-                countV = countV + 1
+                sumV = sumV + cell.v * cell.level                         -- fill-weighted: thin fringe cells hardly count
+                countV = countV + cell.level
             end
-        elseif cell.state == SiloEverywhere.STATE_COVERED then
-            sumFerm = sumFerm + cell.ferm
+        else
+            local output = getCellOutput(cell)
+            outputs[output] = (outputs[output] or 0) + 1
+            if cell.state == SiloEverywhere.STATE_COVERED then
+                sumFerm = sumFerm + cell.ferm
+            end
+        end
+    end
+
+    -- silage type of the covered / opened part (the most common one)
+    local output, outputCount = FillType.SILAGE, 0
+    for fillTypeIndex, n in pairs(outputs) do
+        if n > outputCount then
+            output, outputCount = fillTypeIndex, n
         end
     end
 
@@ -578,15 +937,31 @@ function SiloEverywhere.computeInfo()
         end
     end
 
-    local x0, z0 = minX * c, minZ * c
-    local x1, z1 = (maxX + 1) * c, (maxZ + 1) * c
+    -- measuring area: the frame (+0.5 m, the walls stand outside the line) or the bounding box of the heap cells
+    local sx, sz, wx, wz, hx, hz
+    if frame ~= nil then
+        local corners = SiloEverywhereFrames.getCorners({ x = frame.x, z = frame.z, ry = frame.ry, len = frame.len + 1, wid = frame.wid + 1 })
+        sx, sz = corners[1][1], corners[1][2]
+        wx, wz = corners[2][1], corners[2][2]
+        hx, hz = corners[4][1], corners[4][2]
+    else
+        sx, sz = minX * c, minZ * c
+        wx, wz = (maxX + 1) * c, minZ * c
+        hx, hz = minX * c, (maxZ + 1) * c
+    end
+    local function measure(fillTypeIndex)
+        return DensityMapHeightUtil.getFillLevelAtArea(fillTypeIndex, sx, sz, wx, wz, hx, hz) or 0
+    end
+
     local fillType = FillType.TARP
     local level = 0
+    local volume = 0
     if dominant == SiloEverywhere.STATE_OPEN then
         local best = -1
         for _, inputType in ipairs(getInputTypes()) do
-            local part = DensityMapHeightUtil.getFillLevelAtArea(inputType, x0, z0, x1, z0, x0, z1) or 0
+            local part = measure(inputType)
             level = level + part
+            volume = volume + part / 1000 * getGroundScale(inputType)
             if part > best then
                 best = part
                 fillType = inputType
@@ -594,23 +969,32 @@ function SiloEverywhere.computeInfo()
         end
     else
         if dominant == SiloEverywhere.STATE_SILAGE then
-            fillType = FillType.SILAGE
+            fillType = output
         end
-        level = DensityMapHeightUtil.getFillLevelAtArea(fillType, x0, z0, x1, z0, x0, z1) or 0
+        level = measure(fillType)
     end
 
-    local info = { key = nearest, x = nearestX, z = nearestZ, level = level, state = dominant, fillType = fillType }
+    if dominant == SiloEverywhere.STATE_OPEN then
+        output = SiloEverywhere.outputOf[fillType] or FillType.SILAGE        -- what covering would make of it
+    end
+    local info = { key = nearest, x = nearestX, z = nearestZ, level = level, state = dominant, fillType = fillType, output = output }
     local average = countV > 0 and sumV / countV or (count[0] > 0 and 1 or 0)
-    info.percent = math.floor(average * 100)
+    info.percent = average >= 0.995 and 100 or math.floor(average * 100)   -- 99.5 % and more counts as fully compacted
     if count[1] > 0 then
         local percent = sumFerm / count[1] / SiloEverywhere.getFermentHours()
         info.fermenting = math.min(100, math.ceil(percent * 100))
     end
 
-    if dominant == SiloEverywhere.STATE_OPEN and (SiloEverywhere.isRealSilageActive() or average >= SiloEverywhere.COVER_MIN) then
+    -- small or flat piles (swath, leftovers) are no heap: no "cover" offer, so nobody covers a meadow by accident.
+    -- In a frame the player built the silo on purpose, there only the volume counts.
+    local height = peak / 1000 * getGroundScale(fillType)
+    local isHeap = volume >= SiloEverywhere.COVER_MIN_VOLUME and (frame ~= nil or height >= SiloEverywhere.COVER_MIN_HEIGHT)
+    if dominant == SiloEverywhere.STATE_OPEN and isHeap and (SiloEverywhere.isRealSilageActive() or average >= SiloEverywhere.COVER_MIN) then
         info.action = "cover"
     elseif dominant == SiloEverywhere.STATE_FERMENTED then
         info.action = "open"
+    elseif dominant == SiloEverywhere.STATE_COVERED then
+        info.action = "uncover"                                              -- tarp off before the end: fermentation is lost
     end
     return info
 end
@@ -631,7 +1015,7 @@ function SiloEverywhere.updateActivatable(info)
 
     local wanted = info ~= nil and info.action ~= nil
     if wanted then
-        SiloEverywhere.activatable.activateText = getText(info.action == "cover" and "se_cover" or "se_open")
+        SiloEverywhere.activatable.activateText = getText(info.action == "cover" and "se_cover" or info.action == "uncover" and "se_uncover" or "se_open")
     end
 
     if wanted and not SiloEverywhere.activatableAdded then
@@ -665,7 +1049,7 @@ function SiloEverywhere.updateInfo(dt)
         return
     end
 
-    local fillTypeIndex = info.state == SiloEverywhere.STATE_OPEN and info.fillType or FillType.SILAGE
+    local fillTypeIndex = info.state == SiloEverywhere.STATE_OPEN and info.fillType or info.output or FillType.SILAGE
     local fillType = g_fillTypeManager:getFillTypeByIndex(fillTypeIndex)
     local title = fillType ~= nil and fillType.title or ""
     g_currentMission:addExtraPrintText(string.format("%s %s: %d", g_i18n:getText("info_fillLevel"), title, info.level))
@@ -845,6 +1229,33 @@ function SiloEverywhere.returnSacks(group, connection)
     end
 end
 
+-- silage type of a heap: output of the input type with the most material in it (one type per heap, like a bunker silo
+-- with Advanced Silage Types: a mixed heap of grass and some chaff becomes grass silage)
+function SiloEverywhere.getPileOutput(cells)
+    local best, bestLevel = nil, -1
+    for _, inputType in ipairs(getInputTypes()) do
+        local level = 0
+        for _, cell in ipairs(cells) do
+            level = level + getFillLevel(inputType, cell.ix, cell.iz)
+        end
+        if level > bestLevel then
+            best, bestLevel = inputType, level
+        end
+    end
+    return best ~= nil and SiloEverywhere.outputOf[best] or FillType.SILAGE, best
+end
+
+-- visible volume (m3) of the open material on the given cells
+function SiloEverywhere.getPileVolume(cells)
+    local volume = 0
+    for _, cell in ipairs(cells) do
+        for _, inputType in ipairs(getInputTypes()) do
+            volume = volume + getFillLevel(inputType, cell.ix, cell.iz) / 1000 * getGroundScale(inputType)
+        end
+    end
+    return volume
+end
+
 function SiloEverywhere.coverPile(key, connection)
     local cells, sumV, countV = {}, 0, 0
     local groupId = nil
@@ -852,12 +1263,12 @@ function SiloEverywhere.coverPile(key, connection)
         if cell.state == SiloEverywhere.STATE_OPEN then
             cells[#cells + 1] = cell
             if cell.level >= SiloEverywhere.FRINGE_LEVEL then
-                sumV = sumV + cell.v
-                countV = countV + 1
+                sumV = sumV + cell.v * cell.level                         -- fill-weighted: thin fringe cells hardly count
+                countV = countV + cell.level
             end
         end
     end
-    if #cells == 0 then
+    if #cells == 0 or SiloEverywhere.getPileVolume(cells) < SiloEverywhere.COVER_MIN_VOLUME then
         return
     end
 
@@ -876,6 +1287,7 @@ function SiloEverywhere.coverPile(key, connection)
         return
     end
 
+    local output, input = SiloEverywhere.getPileOutput(cells)
     for _, cell in ipairs(cells) do
         for _, inputType in ipairs(getInputTypes()) do
             changeCellFillType(cell, inputType, FillType.TARP)
@@ -883,6 +1295,8 @@ function SiloEverywhere.coverPile(key, connection)
         cell.state = SiloEverywhere.STATE_COVERED
         cell.ferm = 0
         cell.g = groupId
+        cell.o = output ~= FillType.SILAGE and output or nil
+        cell.i = input
     end
     markDirty()
     SiloEverywhere.sendMessage(connection, "se_covered")
@@ -905,7 +1319,7 @@ function SiloEverywhere.openPile(key, connection)
                 openedGroups[cell.g] = true
                 cell.g = nil
             end
-            local target = FillType.SILAGE
+            local target = getCellOutput(cell)
             if spoiledType ~= nil then
                 local none = SiloEverywhere.getRealSilageSetting("SPOIL_NONE", SiloEverywhere.SPOIL_NONE)
                 local chance = math.clamp((none - cell.v) / range, 0, 1)
@@ -937,6 +1351,40 @@ function SiloEverywhere.openPile(key, connection)
     end
 end
 
+-- take the tarp off a heap that is still fermenting: the fermentation is lost, the heap is raw material again
+-- (compaction stays, the silo sacks of Real Silage go back on pallets)
+function SiloEverywhere.uncoverPile(key, connection)
+    local total = 0
+    local openedGroups = {}
+    for _, cell in ipairs(SiloEverywhere.getPile(key)) do
+        if cell.state == SiloEverywhere.STATE_COVERED then
+            total = total + 1
+            if cell.g ~= nil then
+                openedGroups[cell.g] = true
+                cell.g = nil
+            end
+            changeCellFillType(cell, FillType.TARP, getCellInput(cell))
+            cell.state = SiloEverywhere.STATE_OPEN
+            cell.ferm = 0
+            cell.o = nil
+            cell.i = nil
+            cell.fresh = nil
+        end
+    end
+    if total == 0 then
+        return
+    end
+    for id in pairs(openedGroups) do
+        local group = SiloEverywhere.groups[id]
+        SiloEverywhere.groups[id] = nil
+        if group ~= nil then
+            SiloEverywhere.returnSacks(group, connection)
+        end
+    end
+    markDirty()
+    SiloEverywhere.sendMessage(connection, "se_uncovered")
+end
+
 function SiloEverywhere.requestAction(key, action, connection)
     if g_server == nil or SiloEverywhere.cells[key] == nil then
         return
@@ -945,6 +1393,8 @@ function SiloEverywhere.requestAction(key, action, connection)
         SiloEverywhere.coverPile(key, connection)
     elseif action == "open" then
         SiloEverywhere.openPile(key, connection)
+    elseif action == "uncover" then
+        SiloEverywhere.uncoverPile(key, connection)
     end
     SiloEverywhere.infoTimer = 0
 end
@@ -992,9 +1442,33 @@ end
 
 function SiloEverywhereActivatable:run()
     local info = SiloEverywhere.info
-    if info ~= nil and info.action ~= nil then
-        SiloEverywhere.sendAction(info)
+    if info == nil or info.action == nil then
+        return
     end
+    local request = { key = info.key, action = info.action }
+    if info.action == "uncover" then
+        -- tarp off before the end: the fermentation so far is lost, ask first
+        YesNoDialog.show(function(yes)
+            if yes and SiloEverywhere.cells[request.key] ~= nil then
+                SiloEverywhere.sendAction(request)
+            end
+        end, nil, string.format(getText("se_uncoverConfirm"), info.fermenting or 0), getText("se_uncover"))
+        return
+    elseif info.action ~= "cover" then
+        SiloEverywhere.sendAction(info)
+        return
+    end
+
+    -- covering: ask first (taking the tarp off again before the end costs the fermentation)
+    local fillType = g_fillTypeManager:getFillTypeByIndex(info.fillType)
+    local output = g_fillTypeManager:getFillTypeByIndex(info.output or FillType.SILAGE)
+    local text = string.format(getText("se_coverConfirm"), fillType ~= nil and fillType.title or "",
+        g_i18n:formatVolume(info.level, 0), output ~= nil and output.title or "")
+    YesNoDialog.show(function(yes)
+        if yes and SiloEverywhere.cells[request.key] ~= nil then
+            SiloEverywhere.sendAction(request)
+        end
+    end, nil, text, getText("se_cover"))
 end
 
 function SiloEverywhereActivatable:getDistance(x, y, z)
@@ -1033,13 +1507,15 @@ function SiloEverywhere:update(dt)
         SiloEverywhere.updateInfo(dt)
     end
 
-    if g_server == nil then
-        return
-    end
-
-    if not SiloEverywhere.loaded then
+    if g_server ~= nil and not SiloEverywhere.loaded then
         SiloEverywhere.loaded = true
         SiloEverywhere.load()
+    end
+
+    SiloEverywhereFrames.update(dt)
+
+    if g_server == nil then
+        return
     end
 
     SiloEverywhere.processTips()
@@ -1079,6 +1555,7 @@ function SiloEverywhere:draw()
     if g_currentMission == nil or not g_currentMission:getIsClient() then
         return
     end
+    SiloEverywhereFrames.draw()
     if not SiloEverywhere.isRealSilageActive() or not SiloEverywhere.getRealSilageSetting("showGrid", true) then
         return
     end
@@ -1108,27 +1585,38 @@ function SiloEverywhere:draw()
 end
 
 function SiloEverywhere:loadMap()
+    SiloEverywhere.buildMappings()
+    addConsoleCommand("seMappings", "Shows what ferments into what on open ground (Silo Everywhere)", "consoleMappings", SiloEverywhere)
     g_messageCenter:subscribe(MessageType.HOUR_CHANGED, SiloEverywhere.onHourChanged, SiloEverywhere)
+    SiloEverywhereFrames.loadMap()
 end
 
 function SiloEverywhere:deleteMap()
     g_messageCenter:unsubscribeAll(SiloEverywhere)
+    removeConsoleCommand("seMappings")
+    SiloEverywhere.mappingText = nil
+    SiloEverywhereFrames.deleteMap()
     SiloEverywhere.activatableAdded = false
     SiloEverywhere.cells = {}
     SiloEverywhere.keys = {}
     SiloEverywhere.pendingTips = {}
     SiloEverywhere.silos = {}
     SiloEverywhere.loaded = false
+    SiloEverywhere.inputTypes = nil
+    SiloEverywhere.outputOf = {}
+    SiloEverywhere.GROUND_SCALE = {}
 end
 
 BunkerSilo.load = Utils.overwrittenFunction(BunkerSilo.load, function(self, superFunc, ...)
     local result = superFunc(self, ...)
     table.insert(SiloEverywhere.silos, self)
+    SiloEverywhere.inputTypes = nil          -- new silo (map or bought): rebuild the mappings on next use
     return result
 end)
 
 BunkerSilo.delete = Utils.prependedFunction(BunkerSilo.delete, function(self)
     table.removeElement(SiloEverywhere.silos, self)
+    SiloEverywhere.inputTypes = nil
 end)
 
 FSCareerMissionInfo.saveToXMLFile = Utils.appendedFunction(FSCareerMissionInfo.saveToXMLFile, function()
