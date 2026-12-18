@@ -16,6 +16,9 @@ SiloEverywhere.SCAN_INTERVAL = 500
 SiloEverywhere.SCAN_BATCH = 40
 SiloEverywhere.TIP_REACH = 3
 SiloEverywhere.INFO_RADIUS = 12
+SiloEverywhere.ACTION_REACH = 2.5      -- m from the nearest heap cell: cover / open / uncover only this close (on foot)
+SiloEverywhere.ACTION_REACH_MAX = 4.5  -- tall heaps: + half the heap height, up to this
+SiloEverywhere.ACTION_FRAME_GROW = 1.5 -- with a frame: inside the frame or up to this far outside its line
 SiloEverywhere.INFO_HOLD = 1500
 SiloEverywhere.INFO_INTERVAL = 500
 SiloEverywhere.INFO_MAX_CELLS = 5000
@@ -774,6 +777,17 @@ function SiloEverywhere.load()
     delete(xml)
 end
 
+-- cover / open / uncover only on foot, so the activate key in a vehicle (manure trigger, tipping ...) never hits a heap
+local function isPlayerOnFoot()
+    local player = g_localPlayer
+    if player == nil then
+        return false
+    end
+    local vehicle = player.getCurrentVehicle ~= nil and player:getCurrentVehicle() or nil
+    return vehicle == nil
+end
+SiloEverywhere.isPlayerOnFoot = isPlayerOnFoot
+
 local function getReferencePosition()
     local player = g_localPlayer
     if player ~= nil then
@@ -978,6 +992,15 @@ function SiloEverywhere.computeInfo()
         output = SiloEverywhere.outputOf[fillType] or FillType.SILAGE        -- what covering would make of it
     end
     local info = { key = nearest, x = nearestX, z = nearestZ, level = level, state = dominant, fillType = fillType, output = output }
+    -- dynamic reach for the actions: measured to the heap outline (nearest cell) or the frame, not a fixed circle,
+    -- a bit more at tall heaps whose low fringe is cleared away
+    local heapHeight = 0
+    for _, cell in ipairs(pile) do
+        heapHeight = math.max(heapHeight, (cell.level or 0) / 1000 * getGroundScale(cell.state == SiloEverywhere.STATE_OPEN and fillType or output))
+    end
+    local reach = math.min(SiloEverywhere.ACTION_REACH_MAX, SiloEverywhere.ACTION_REACH + 0.5 * heapHeight)
+    info.reachable = nearestDist <= reach
+        or (frame ~= nil and SiloEverywhereFrames.isInside(frame, refX, refZ, SiloEverywhere.ACTION_FRAME_GROW))
     local average = countV > 0 and sumV / countV or (count[0] > 0 and 1 or 0)
     info.percent = average >= 0.995 and 100 or math.floor(average * 100)   -- 99.5 % and more counts as fully compacted
     if count[1] > 0 then
@@ -1013,7 +1036,7 @@ function SiloEverywhere.updateActivatable(info)
         SiloEverywhere.activatable = SiloEverywhereActivatable.new()
     end
 
-    local wanted = info ~= nil and info.action ~= nil
+    local wanted = info ~= nil and info.action ~= nil and info.reachable and isPlayerOnFoot()
     if wanted then
         SiloEverywhere.activatable.activateText = getText(info.action == "cover" and "se_cover" or info.action == "uncover" and "se_uncover" or "se_open")
     end
@@ -1035,6 +1058,8 @@ function SiloEverywhere.updateInfo(dt)
         if info ~= nil then
             SiloEverywhere.info = info
             SiloEverywhere.infoHold = SiloEverywhere.INFO_HOLD
+        elseif SiloEverywhere.info ~= nil then
+            SiloEverywhere.info.reachable = false                         -- the held help text stays a moment, the action not
         end
     end
 
@@ -1437,12 +1462,12 @@ end
 
 function SiloEverywhereActivatable:getIsActivatable()
     local info = SiloEverywhere.info
-    return info ~= nil and info.action ~= nil and g_gui.currentGui == nil
+    return info ~= nil and info.action ~= nil and info.reachable and isPlayerOnFoot() and g_gui.currentGui == nil
 end
 
 function SiloEverywhereActivatable:run()
     local info = SiloEverywhere.info
-    if info == nil or info.action == nil then
+    if info == nil or info.action == nil or not info.reachable or not isPlayerOnFoot() then
         return
     end
     local request = { key = info.key, action = info.action }
