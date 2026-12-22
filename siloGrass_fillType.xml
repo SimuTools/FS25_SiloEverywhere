@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8" standalone="no" ?>
+<!-- Silo Everywhere: SILO_GRASS (compacted grass) - only loaded if the map has no SILO_GRASS of its own -->
+<map>
+    <fillTypes>
+        <fillType name="SILO_GRASS" title="$l10n_fillType_siloGrass" showOnPriceTable="false" isBulkType="true" isBaleType="false" unitShort="$l10n_unit_literShort">
+            <physics massPerLiter="0.35" maxPhysicalSurfaceAngle="40" />
+            <economy pricePerLiter="0.045" />
+            <effects  prioritizedEffectType="ParticleEffect" fillSmokeColor="0.3098 0.1771 0.0474 0.15">
+                <alphaClip value="0.2" sharpness="0.05" gradientScale="0.1" alphaScale="1.8" beltAlphaScale="0.6"/>
+            </effects>
+            <image    hud                  ="$dataS/menu/hud/fillTypes/hud_fill_grass_windrow.png" />
+            <textures diffuse              ="$data/fillPlanes/grass_diffuse.png" unitSize="1" blendContrast="0.2" noiseScale="0.5" porosityAtZeroRoughness="0.9" porosityAtFullRoughness="1"
+                      normal               ="$data/fillPlanes/grass_normal.png"
+                      height               ="$data/fillPlanes/grass_height.png"
+                      displacement         ="$data/fillPlanes/grass_displacement.png" displacementMaxHeight="0.2" firmness="0.3" viscosity="0.5"
+                      distance             ="$data/fillPlanes/distance/grassDistance_diffuse.png" />
+        </fillType>
+    </fillTypes>
+    <fillTypeCategories>
+        <fillTypeCategory name="BULK">SILO_GRASS</fillTypeCategory>
+        <fillTypeCategory name="SHOVEL">SILO_GRASS</fillTypeCategory>
+        <fillTypeCategory name="FORK">SILO_GRASS</fillTypeCategory>
+        <fillTypeCategory name="FORAGEWAGON">SILO_GRASS</fillTypeCategory>
+        <fillTypeCategory name="SILAGETRAILER">SILO_GRASS</fillTypeCategory>
+        <fillTypeCategory name="LOADINGVEHICLE">SILO_GRASS</fillTypeCategory>
+    </fillTypeCategories>
+</map>

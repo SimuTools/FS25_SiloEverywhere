@@ -13,9 +13,12 @@ SiloEverywhere.MID = 0.4
 SiloEverywhere.DRAW_RADIUS = 25
 SiloEverywhere.MIN_LEVEL = 1
 SiloEverywhere.SCAN_INTERVAL = 500
+SiloEverywhere.SCAN_INTERVAL_IDLE = 4000 -- ms: nobody tipped / rolled / changed a heap for IDLE_AFTER -> scan slowly (server load)
+SiloEverywhere.IDLE_AFTER = 30000
 SiloEverywhere.SCAN_BATCH = 40
 SiloEverywhere.TIP_REACH = 3
 SiloEverywhere.INFO_RADIUS = 12
+SiloEverywhere.LEGACY_RADIUS = 5     -- old covered heaps without a frame (savegames before frame-only): help text only this close
 SiloEverywhere.ACTION_REACH = 2.5      -- m from the nearest heap cell: cover / open / uncover only this close (on foot)
 SiloEverywhere.ACTION_REACH_MAX = 4.5  -- tall heaps: + half the heap height, up to this
 SiloEverywhere.ACTION_FRAME_GROW = 1.5 -- with a frame: inside the frame or up to this far outside its line
@@ -44,8 +47,9 @@ SiloEverywhere.SILAGE_MAPPINGS = {
 }
 SiloEverywhere.inputTypes = nil        -- list of input fill type indices (built on first use)
 SiloEverywhere.outputOf = {}           -- input fill type index -> output fill type index
+SiloEverywhere.convertTo = {}          -- fill type index -> type it becomes when tipped inside a silo frame (like in the map's bunker silos)
 SiloEverywhere.SYNC_INTERVAL = 2000
-SiloEverywhere.SYNC_RESEND = 10000
+SiloEverywhere.SYNC_RESEND = 300000   -- ms: safety full snapshot (changes go out as deltas, joining clients ask for a full one)
 SiloEverywhere.SYNC_MAX_CELLS = 4000
 SiloEverywhere.SILO_MARGIN = 0.5
 SiloEverywhere.INHERIT = 0.9
@@ -60,6 +64,68 @@ SiloEverywhere.STATE_COVERED = 1
 SiloEverywhere.STATE_FERMENTED = 2
 SiloEverywhere.STATE_SILAGE = 3
 SiloEverywhere.modName = g_currentModName
+SiloEverywhere.modDirectory = g_currentModDirectory
+SiloEverywhere.ownSiloGrass = false    -- true: the map has no SILO_GRASS, this mod added it (grass tipped into a frame becomes it)
+
+-- SILO_GRASS (compacted grass, lies like chaff) for maps without one. Maps that bring their own keep theirs untouched.
+-- Loaded after the map's fill types; the ground (height) type goes the same way as a modDesc <densityMapHeightTypes>.
+local function addOwnSiloGrass(self)
+    SiloEverywhere.ownSiloGrass = false
+    if self:getFillTypeByName("SILO_GRASS") ~= nil or self:getFillTypeByName("GRASS_WINDROW") == nil then
+        return
+    end
+    local xmlFile = XMLFile.load("siloEverywhereFillTypes", Utils.getFilename("siloGrass_fillType.xml", SiloEverywhere.modDirectory), FillTypeManager.xmlSchema)
+    if xmlFile == nil then
+        return
+    end
+    self:loadFillTypes(xmlFile, SiloEverywhere.modDirectory, false, SiloEverywhere.modName)
+    xmlFile:delete()
+    local fillType = self:getFillTypeByName("SILO_GRASS")
+    if fillType ~= nil then
+        if fillType.finalize ~= nil then
+            fillType:finalize()
+        end
+        SiloEverywhere.ownSiloGrass = true
+        Logging.info("SiloEverywhere: map has no SILO_GRASS, added it (grass tipped into a silo frame becomes silo grass)")
+    end
+end
+
+local originalFillTypeLoadMapData = FillTypeManager.loadMapData
+FillTypeManager.loadMapData = function(self, ...)
+    local success = originalFillTypeLoadMapData(self, ...)       -- the map load needs this result
+    if success then
+        addOwnSiloGrass(self)
+    end
+    return success
+end
+
+-- a mod height type file must not change the map's channel layout (heightTypeFirstChannel / heightTypeNumChannels):
+-- without them the game later fails in loadSharedI3DFileFinished ("arithmetic on nil"). Restore the map's values.
+local originalLoadHeightTypes = DensityMapHeightManager.loadDensityMapHeightTypes
+if originalLoadHeightTypes ~= nil then
+    DensityMapHeightManager.loadDensityMapHeightTypes = function(self, xmlFile, missionInfo, baseDirectory, isBaseType, ...)
+        local firstChannel, numChannels = self.heightTypeFirstChannel, self.heightTypeNumChannels
+        local result = originalLoadHeightTypes(self, xmlFile, missionInfo, baseDirectory, isBaseType, ...)
+        if isBaseType == false then
+            if firstChannel ~= nil then
+                self.heightTypeFirstChannel = firstChannel
+            end
+            if numChannels ~= nil then
+                self.heightTypeNumChannels = numChannels
+            end
+        end
+        return result
+    end
+end
+
+local originalHeightLoadMapData = DensityMapHeightManager.loadMapData
+DensityMapHeightManager.loadMapData = function(self, ...)
+    if SiloEverywhere.ownSiloGrass and self.modDensityHeightMapTypeFilenames ~= nil then
+        local filename = Utils.getFilename("siloGrass_heightType.xml", SiloEverywhere.modDirectory)   -- getFilename returns 2 values
+        table.insert(self.modDensityHeightMapTypeFilenames, filename)
+    end
+    return originalHeightLoadMapData(self, ...)
+end
 SiloEverywhere.REAL_SILAGE = "FS25_RealSilage"
 SiloEverywhere.fileName = "siloEverywhere.xml"
 SiloEverywhere.groups = {}
@@ -83,6 +149,11 @@ SiloEverywhere.activatableAdded = false
 SiloEverywhere.syncDirty = false
 SiloEverywhere.syncTimer = 0
 SiloEverywhere.syncResend = 0
+SiloEverywhere.changed = {}           -- cell keys changed / removed since the last sync (server, delta sync)
+SiloEverywhere.lastActivity = -math.huge
+SiloEverywhere.bounds = nil           -- cell box of all heaps (server: vehicles far away are not checked for compaction)
+SiloEverywhere.requested = false      -- client: full snapshot asked for
+SiloEverywhere.ACTION_MAX_CELLS = 20000
 
 function SiloEverywhere.isRealSilageActive()
     return g_modIsLoaded ~= nil and g_modIsLoaded[SiloEverywhere.REAL_SILAGE] == true
@@ -111,9 +182,18 @@ function SiloEverywhere.isMultiplayer()
     return info ~= nil and info.isMultiplayer == true
 end
 
-local function markDirty()
+-- key: the changed / removed cell (delta sync); without key only the frames are sent again
+local function markDirty(key)
     SiloEverywhere.syncDirty = true
+    if key ~= nil then
+        SiloEverywhere.changed[key] = true
+    end
 end
+
+local function touchActivity()
+    SiloEverywhere.lastActivity = g_time or 0
+end
+SiloEverywhere.touchActivity = touchActivity
 
 local function cellKey(ix, iz)
     return (ix + 50000) * 100000 + (iz + 50000)
@@ -221,6 +301,10 @@ function SiloEverywhere.buildMappings()
             end
         end
     end
+    -- own SILO_GRASS: compacted grass, ferments into what grass ferments into (GRASS_FERMENTED if the map has it, else silage)
+    if SiloEverywhere.ownSiloGrass then
+        add({ "SILO_GRASS" }, "GRASS_FERMENTED", "SILAGE", "se")
+    end
     -- 3 built-in table (without fallback: a map type found by name beats the plain SILAGE fallback)
     for _, mapping in ipairs(SiloEverywhere.SILAGE_MAPPINGS) do
         add(mapping.inputs, mapping.output, nil, "fest")
@@ -259,13 +343,56 @@ function SiloEverywhere.buildMappings()
         addIndex(w[1], w[2], "silo~")
     end
 
+    -- converting on tipping inside a frame (only to make the heap smaller, like the map's bunker silos do):
+    -- X becomes T only if T ferments into THE SAME product as X (grass -> SILO_GRASS when both end as GRASS_FERMENTED,
+    -- never grass -> chaff -> plain silage) and T lies at most as loose on the ground. Candidates:
+    -- SILO_<base> for <base>_WINDROW first, then the input type of a bunker silo that accepts X. Dry material never.
+    local function groundScale(index)
+        return SiloEverywhere.getGroundScale ~= nil and SiloEverywhere.getGroundScale(index) or 1
+    end
+    local convertTo = {}
+    local function tryConvert(fillType, target)
+        if convertTo[fillType] ~= nil or target == nil or target == fillType or source[fillType] == "silo" then
+            return
+        end
+        if outputOf[target] == nil or not onGround(target) or not onGround(fillType) or isDryName(nameOf(fillType)) then
+            return
+        end
+        local own = outputOf[fillType]
+        if own ~= nil and own ~= outputOf[target] then
+            return                                              -- would end as a different silage
+        end
+        if groundScale(target) > groundScale(fillType) then
+            return                                              -- would make the heap bigger
+        end
+        convertTo[fillType] = target
+    end
+    if g_fillTypeManager ~= nil and g_fillTypeManager.fillTypes ~= nil then
+        for _, fillType in ipairs(g_fillTypeManager.fillTypes) do
+            if type(fillType.name) == "string" and fillType.name:sub(-8) == "_WINDROW" then
+                tryConvert(fillType.index, getFillTypeIndex("SILO_" .. fillType.name:sub(1, -9)))
+            end
+        end
+    end
+
+    for _, silo in ipairs(SiloEverywhere.silos) do
+        for fillType, accepted in pairs(silo.acceptedFillTypes or {}) do
+            if accepted then
+                tryConvert(fillType, silo.inputFillType)
+            end
+        end
+    end
     SiloEverywhere.outputOf = outputOf
     SiloEverywhere.inputTypes = order
     SiloEverywhere.mappingSource = source
+    SiloEverywhere.convertTo = convertTo
     -- write the table to the log when it changed (map/placed silos load after the mod)
     local lines = {}
     for _, input in ipairs(order) do
         lines[#lines + 1] = string.format("  %s -> %s (%s)", tostring(nameOf(input)), tostring(nameOf(outputOf[input])), source[input])
+    end
+    for fillType, target in pairs(convertTo) do
+        lines[#lines + 1] = string.format("  %s => %s when tipped inside a silo frame (like the bunker silos)", tostring(nameOf(fillType)), tostring(nameOf(target)))
     end
     local text = table.concat(lines, "\n")
     if text ~= SiloEverywhere.mappingText then
@@ -276,7 +403,7 @@ end
 
 function SiloEverywhere:consoleMappings()
     SiloEverywhere.buildMappings()
-    return "SiloEverywhere mappings (ast = Advanced Silage Types, silo = bunker silo, fest = built in, name = found by name, silo~ = accepted by a silo):\n" .. tostring(SiloEverywhere.mappingText)
+    return "SiloEverywhere mappings (ast = Advanced Silage Types, silo = bunker silo, se = own silo grass, fest = built in, name = found by name, silo~ = accepted by a silo):\n" .. tostring(SiloEverywhere.mappingText)
 end
 
 local function getInputTypes()
@@ -379,6 +506,105 @@ function SiloEverywhere.isInsideBunkerSilo(x, z)
     return false
 end
 
+function SiloEverywhere.isInFrame(x, z)
+    local frames = SiloEverywhereFrames
+    return frames ~= nil and frames.getFrameAt ~= nil and frames.getFrameAt(x, z, 0.5) ~= nil
+end
+
+-- heap material on the ground around x, z (client and server): start at the nearest metre with material within radius,
+-- then everything connected (also diagonally). Cells in other frames and in bunker silos don't count.
+function SiloEverywhere.getGroundPile(x, z, radius, ownFrameId)
+    local c = SiloEverywhere.CELL
+    local frames = SiloEverywhereFrames
+    local function usable(ix, iz)
+        local px, pz = (ix + 0.5) * c, (iz + 0.5) * c
+        if SiloEverywhere.isInsideBunkerSilo(px, pz) then
+            return false
+        end
+        local id = frames ~= nil and frames.getFrameAt ~= nil and frames.getFrameAt(px, pz, 0.5) or nil
+        if id ~= nil and id ~= ownFrameId then
+            return false
+        end
+        return getChaffLevel(ix, iz) >= SiloEverywhere.MIN_LEVEL
+    end
+    local cx, cz = toCell(x, z)
+    local start, bestDist = nil, math.huge
+    local r = math.ceil(radius / c)
+    for dx = -r, r do
+        for dz = -r, r do
+            local d = dx * dx + dz * dz
+            if d < bestDist and d <= r * r and usable(cx + dx, cz + dz) then
+                start, bestDist = { cx + dx, cz + dz }, d
+            end
+        end
+    end
+    if start == nil then
+        return {}
+    end
+    local seen = { [cellKey(start[1], start[2])] = true }
+    local pile = { { ix = start[1], iz = start[2] } }
+    local head = 1
+    while pile[head] ~= nil and #pile < SiloEverywhere.INFO_MAX_CELLS do
+        local cell = pile[head]
+        head = head + 1
+        for dx = -1, 1 do
+            for dz = -1, 1 do
+                local ix, iz = cell.ix + dx, cell.iz + dz
+                local key = cellKey(ix, iz)
+                if not seen[key] then
+                    seen[key] = true
+                    if usable(ix, iz) then
+                        pile[#pile + 1] = { ix = ix, iz = iz }
+                    end
+                end
+            end
+        end
+    end
+    return pile
+end
+
+-- a frame was set / changed (server): take over the material already lying inside (heap tipped before the frame)
+function SiloEverywhere.adoptFrame(f)
+    if g_server == nil or f == nil then
+        return
+    end
+    local c = SiloEverywhere.CELL
+    local corners = SiloEverywhereFrames.getCorners(f)
+    local minX, minZ, maxX, maxZ = math.huge, math.huge, -math.huge, -math.huge
+    for _, p in ipairs(corners) do
+        minX, maxX = math.min(minX, p[1]), math.max(maxX, p[1])
+        minZ, maxZ = math.min(minZ, p[2]), math.max(maxZ, p[2])
+    end
+    local B = 4                                                    -- 4x4 m blocks first: empty ground costs one query per block
+    for bx = math.floor(minX / c), math.floor(maxX / c), B do
+        for bz = math.floor(minZ / c), math.floor(maxZ / c), B do
+            local any = false
+            for _, fillType in ipairs(getInputTypes()) do
+                local level = DensityMapHeightUtil.getFillLevelAtArea(fillType, bx * c, bz * c, (bx + B) * c, bz * c, bx * c, (bz + B) * c) or 0
+                if level >= SiloEverywhere.MIN_LEVEL then
+                    any = true
+                    break
+                end
+            end
+            for ix = bx, any and bx + B - 1 or bx - 1 do
+                for iz = bz, bz + B - 1 do
+                    if SiloEverywhere.cells[cellKey(ix, iz)] == nil and SiloEverywhereFrames.isInside(f, (ix + 0.5) * c, (iz + 0.5) * c, 0.5) then
+                        local level = getChaffLevel(ix, iz)
+                        if level >= SiloEverywhere.MIN_LEVEL then
+                            SiloEverywhere.addCell(ix, iz, 0)
+                            local cell = SiloEverywhere.cells[cellKey(ix, iz)]
+                            if cell ~= nil then
+                                cell.level = level
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    touchActivity()
+end
+
 function SiloEverywhere.addCell(ix, iz, value, state, ferm)
     local key = cellKey(ix, iz)
     if SiloEverywhere.cells[key] ~= nil then
@@ -388,22 +614,37 @@ function SiloEverywhere.addCell(ix, iz, value, state, ferm)
     if SiloEverywhere.isInsideBunkerSilo((ix + 0.5) * c, (iz + 0.5) * c) then
         return
     end
+    -- a silo heap only exists inside a silo frame (set the frame first). Covered / fermented cells of old savegames stay.
+    if (state or 0) == SiloEverywhere.STATE_OPEN and not SiloEverywhere.isInFrame((ix + 0.5) * c, (iz + 0.5) * c) then
+        return
+    end
     SiloEverywhere.cells[key] = { ix = ix, iz = iz, v = value or 0, level = 0, state = state or 0, ferm = ferm or 0 }
     SiloEverywhere.keysDirty = true
-    markDirty()
+    local b = SiloEverywhere.bounds
+    if b ~= nil then
+        b[1], b[2], b[3], b[4] = math.min(b[1], ix), math.min(b[2], iz), math.max(b[3], ix), math.max(b[4], iz)
+    end
+    markDirty(key)
 end
 
 function SiloEverywhere.removeCell(key)
     SiloEverywhere.cells[key] = nil
     SiloEverywhere.keysDirty = true
-    markDirty()
+    markDirty(key)
 end
 
 function SiloEverywhere.rebuildKeys()
     local keys = {}
-    for key in pairs(SiloEverywhere.cells) do
+    local b = nil
+    for key, cell in pairs(SiloEverywhere.cells) do
         keys[#keys + 1] = key
+        if b == nil then
+            b = { cell.ix, cell.iz, cell.ix, cell.iz }
+        else
+            b[1], b[2], b[3], b[4] = math.min(b[1], cell.ix), math.min(b[2], cell.iz), math.max(b[3], cell.ix), math.max(b[4], cell.iz)
+        end
     end
+    SiloEverywhere.bounds = b
     SiloEverywhere.keys = keys
     SiloEverywhere.keysDirty = false
     if SiloEverywhere.scanIndex > #keys then
@@ -420,6 +661,17 @@ function SiloEverywhere.applySnapshot(list)
     SiloEverywhere.keysDirty = true
 end
 
+-- client: changes since the last sync (delta) - updated cells and removed cell keys
+function SiloEverywhere.applyDelta(updates, removed)
+    for _, entry in ipairs(updates) do
+        SiloEverywhere.cells[cellKey(entry.ix, entry.iz)] = entry
+    end
+    for _, key in ipairs(removed) do
+        SiloEverywhere.cells[key] = nil
+    end
+    SiloEverywhere.keysDirty = true
+end
+
 function SiloEverywhere.queueTip(x, z, fillType)
     if g_server == nil then
         return
@@ -428,8 +680,25 @@ function SiloEverywhere.queueTip(x, z, fillType)
     SiloEverywhere.pendingTips[cellKey(ix, iz)] = { ix = ix, iz = iz, fillType = fillType }
 end
 
+-- tipped inside a silo frame: the type the map's bunker silos would make of it (grass -> SILO_GRASS / chaff), same liters
+local function getFrameConversion(vehicle, fillType, x, z)
+    if SiloEverywhere.isPulling or fillType == nil or isSwathVehicle(vehicle) then
+        return nil
+    end
+    if SiloEverywhere.inputTypes == nil then
+        SiloEverywhere.buildMappings()
+    end
+    local target = SiloEverywhere.convertTo[fillType]
+    if target == nil or SiloEverywhereFrames == nil or SiloEverywhereFrames.getFrameAt == nil then
+        return nil
+    end
+    local _, frame = SiloEverywhereFrames.getFrameAt(x, z, 0)
+    return frame ~= nil and target or nil
+end
+
 local originalTip = DensityMapHeightUtil.tipToGroundAroundLine
 DensityMapHeightUtil.tipToGroundAroundLine = function(vehicle, amount, fillType, sx, sy, sz, ex, ey, ez, ...)
+    fillType = getFrameConversion(vehicle, fillType, (sx + ex) / 2, (sz + ez) / 2) or fillType
     local dropped, lineOffset = originalTip(vehicle, amount, fillType, sx, sy, sz, ex, ey, ez, ...)
     if not SiloEverywhere.isPulling and amount ~= nil and amount > 0 and dropped ~= nil and dropped > 0
         and isInputType(fillType) and not isSwathVehicle(vehicle) then
@@ -442,6 +711,7 @@ function SiloEverywhere.processTips()
     local reach = SiloEverywhere.TIP_REACH
     for key, tip in pairs(SiloEverywhere.pendingTips) do
         SiloEverywhere.pendingTips[key] = nil
+        touchActivity()
         for dx = -reach, reach do
             for dz = -reach, reach do
                 local ix, iz = tip.ix + dx, tip.iz + dz
@@ -488,18 +758,19 @@ function SiloEverywhere.scan()
         if cell ~= nil then
             local level = cell.state == SiloEverywhere.STATE_OPEN and getChaffLevel(cell.ix, cell.iz)
                 or getFillLevel(getCellFillType(cell), cell.ix, cell.iz)
-            if level < SiloEverywhere.MIN_LEVEL or SiloEverywhere.isInsideBunkerSilo((cell.ix + 0.5) * c, (cell.iz + 0.5) * c) then
+            if level < SiloEverywhere.MIN_LEVEL or SiloEverywhere.isInsideBunkerSilo((cell.ix + 0.5) * c, (cell.iz + 0.5) * c)
+                or (cell.state == SiloEverywhere.STATE_OPEN and not SiloEverywhere.isInFrame((cell.ix + 0.5) * c, (cell.iz + 0.5) * c)) then
                 SiloEverywhere.removeCell(key)
             elseif cell.state ~= SiloEverywhere.STATE_SILAGE then
                 if math.abs(cell.level - level) >= 1 then
-                    markDirty()
+                    markDirty(key)
                 end
                 if cell.fresh then
                     -- freshly tipped material is loose: the compaction is the fill-weighted mean of the old (compacted) and the new (0 %) layer
                     cell.fresh = nil
                     if cell.state == SiloEverywhere.STATE_OPEN and cell.level > 0 and level > cell.level + 1 then
                         cell.v = cell.v * cell.level / level
-                        markDirty()
+                        markDirty(key)
                     end
                 end
                 cell.level = level
@@ -520,10 +791,11 @@ function SiloEverywhere.scan()
                         if best - cell.v < 0.005 then
                             cell.v = best
                         end
-                        markDirty()
+                        markDirty(key)
                     end
                 end
-                for _, n in ipairs(NEIGHBOURS) do
+                -- covered / fermented heaps don't grow: only open cells look for new material next to them (server load)
+                for _, n in ipairs(cell.state == SiloEverywhere.STATE_OPEN and NEIGHBOURS or {}) do
                     local ix, iz = cell.ix + n[1], cell.iz + n[2]
                     if SiloEverywhere.cells[cellKey(ix, iz)] == nil and getChaffLevel(ix, iz) >= SiloEverywhere.MIN_LEVEL then
                         -- material that slid off this cell (spreading while rolling) keeps its compaction instead of starting at 0
@@ -545,7 +817,8 @@ local function addGain(x, z, gain, touched)
         if cell.v < 1 then
             local size = math.clamp(SiloEverywhere.SIZE_REF / math.max(cell.level, 1), SiloEverywhere.SIZE_MIN, SiloEverywhere.SIZE_MAX)
             cell.v = math.min(1, cell.v + gain * size)
-            markDirty()
+            markDirty(key)
+            touchActivity()
         end
     end
 end
@@ -590,8 +863,17 @@ function SiloEverywhere.compact()
         return
     end
 
+    local b = SiloEverywhere.bounds
+    local c = SiloEverywhere.CELL
+    local margin = 15
     for _, vehicle in ipairs(vehicleSystem.vehicles) do
-        if vehicle.rootNode ~= nil and vehicle:getIsActive() then
+        local near = vehicle.rootNode ~= nil
+        if near and b ~= nil then
+            -- only vehicles near a heap (otherwise every vehicle of the map every frame - heavy on a server)
+            local x, _, z = getWorldTranslation(vehicle.rootNode)
+            near = x >= b[1] * c - margin and x <= (b[3] + 1) * c + margin and z >= b[2] * c - margin and z <= (b[4] + 1) * c + margin
+        end
+        if near and vehicle:getIsActive() then
             if vehicle.getWheels ~= nil then
                 local wheels = vehicle:getWheels()
                 local numWheels = #wheels
@@ -884,32 +1166,44 @@ function SiloEverywhere.computeInfo()
         return nil
     end
     local c = SiloEverywhere.CELL
-    local nearest, nearestDist, nearestX, nearestZ = nil, SiloEverywhere.INFO_RADIUS, 0, 0
-    for key, cell in pairs(SiloEverywhere.cells) do
-        local cx, cz = (cell.ix + 0.5) * c, (cell.iz + 0.5) * c
-        local dist = MathUtil.vector2Length(cx - refX, cz - refZ)
-        if dist < nearestDist then
-            nearest, nearestDist, nearestX, nearestZ = key, dist, cx, cz
+    -- the heap is the frame the player / vehicle is at: all cells inside count and the amount is measured over the frame
+    -- area. No search circle, so a second silo right next to it never shows / covers this one.
+    local frame = nil
+    if SiloEverywhereFrames ~= nil and SiloEverywhereFrames.getFrameAt ~= nil then
+        local _, f = SiloEverywhereFrames.getFrameAt(refX, refZ, SiloEverywhere.ACTION_FRAME_GROW + 0.5)
+        frame = f
+    end
+    local pile = {}
+    local nearest, nearestDist, nearestX, nearestZ = nil, math.huge, 0, 0
+    if frame ~= nil then
+        for key, cell in pairs(SiloEverywhere.cells) do
+            local cx, cz = (cell.ix + 0.5) * c, (cell.iz + 0.5) * c
+            if SiloEverywhereFrames.isInside(frame, cx, cz, 0.5) then
+                pile[#pile + 1] = cell
+                local dist = MathUtil.vector2Length(cx - refX, cz - refZ)
+                if dist < nearestDist then
+                    nearest, nearestDist, nearestX, nearestZ = key, dist, cx, cz
+                end
+            end
+        end
+    else
+        -- old savegames: covered / fermented heaps without a frame, only right next to them
+        nearestDist = SiloEverywhere.LEGACY_RADIUS
+        for key, cell in pairs(SiloEverywhere.cells) do
+            if cell.state ~= SiloEverywhere.STATE_OPEN then
+                local cx, cz = (cell.ix + 0.5) * c, (cell.iz + 0.5) * c
+                local dist = MathUtil.vector2Length(cx - refX, cz - refZ)
+                if dist < nearestDist then
+                    nearest, nearestDist, nearestX, nearestZ = key, dist, cx, cz
+                end
+            end
+        end
+        if nearest ~= nil then
+            pile = SiloEverywhere.getInfoPile(nearest)
         end
     end
     if nearest == nil then
         return nil
-    end
-
-    -- with a frame the whole frame is the heap: all cells inside count and the amount is measured over the frame area
-    -- (independent of how the heap cells are connected - in multiplayer the client only gets part of them)
-    local frame = getInfoFrame(refX, refZ, nearestX, nearestZ)
-    local pile = {}
-    if frame ~= nil then
-        for _, cell in pairs(SiloEverywhere.cells) do
-            if SiloEverywhereFrames.isInside(frame, (cell.ix + 0.5) * c, (cell.iz + 0.5) * c, 0.5) then
-                pile[#pile + 1] = cell
-            end
-        end
-    end
-    if #pile == 0 then
-        frame = nil
-        pile = SiloEverywhere.getInfoPile(nearest)
     end
 
     local count = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
@@ -1281,10 +1575,83 @@ function SiloEverywhere.getPileVolume(cells)
     return volume
 end
 
+-- the heap an action (cover / open / uncover) works on - the same one the help text shows:
+-- with a frame all cells inside the frame, else the heap with small gaps bridged (getInfoPile).
+-- Material next to it that the slow scan has not found yet is added first, so the whole heap gets the tarp, not pieces.
+function SiloEverywhere.getActionPile(key)
+    local start = SiloEverywhere.cells[key]
+    if start == nil then
+        return {}
+    end
+    local c = SiloEverywhere.CELL
+    local frame = nil
+    if SiloEverywhereFrames ~= nil and SiloEverywhereFrames.getFrameAt ~= nil then
+        local _, f = SiloEverywhereFrames.getFrameAt((start.ix + 0.5) * c, (start.iz + 0.5) * c, 0.5)
+        frame = f
+    end
+    local pile = {}
+    if frame ~= nil then
+        for _, cell in pairs(SiloEverywhere.cells) do
+            if SiloEverywhereFrames.isInside(frame, (cell.ix + 0.5) * c, (cell.iz + 0.5) * c, 0.5) then
+                pile[#pile + 1] = cell
+            end
+        end
+    end
+    if #pile == 0 then
+        frame = nil
+        pile = SiloEverywhere.getInfoPile(key)
+    end
+    -- complete the heap: open material next to open cells (inside the frame, or at most 3 m beyond the known heap without one)
+    local minX, minZ, maxX, maxZ = math.huge, math.huge, -math.huge, -math.huge
+    local inPile = {}
+    for _, cell in ipairs(pile) do
+        inPile[cellKey(cell.ix, cell.iz)] = true
+        minX, maxX = math.min(minX, cell.ix), math.max(maxX, cell.ix)
+        minZ, maxZ = math.min(minZ, cell.iz), math.max(maxZ, cell.iz)
+    end
+    local head = 1
+    while pile[head] ~= nil and #pile < SiloEverywhere.ACTION_MAX_CELLS do
+        local cell = pile[head]
+        head = head + 1
+        if cell.state == SiloEverywhere.STATE_OPEN then
+            for _, n in ipairs(NEIGHBOURS) do
+                local ix, iz = cell.ix + n[1], cell.iz + n[2]
+                local nkey = cellKey(ix, iz)
+                if not inPile[nkey] then
+                    local inside
+                    if frame ~= nil then
+                        inside = SiloEverywhereFrames.isInside(frame, (ix + 0.5) * c, (iz + 0.5) * c, 0.5)
+                    else
+                        inside = ix >= minX - 3 and ix <= maxX + 3 and iz >= minZ - 3 and iz <= maxZ + 3
+                    end
+                    if inside then
+                        local nb = SiloEverywhere.cells[nkey]
+                        if nb == nil then
+                            local level = getChaffLevel(ix, iz)
+                            if level >= SiloEverywhere.MIN_LEVEL then
+                                SiloEverywhere.addCell(ix, iz, cell.v)     -- part of the rolled heap, the scan just was not there yet
+                                nb = SiloEverywhere.cells[nkey]
+                                if nb ~= nil then
+                                    nb.level = level
+                                end
+                            end
+                        end
+                        if nb ~= nil then
+                            inPile[nkey] = true
+                            pile[#pile + 1] = nb
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return pile
+end
+
 function SiloEverywhere.coverPile(key, connection)
     local cells, sumV, countV = {}, 0, 0
     local groupId = nil
-    for _, cell in ipairs(SiloEverywhere.getPile(key)) do
+    for _, cell in ipairs(SiloEverywhere.getActionPile(key)) do
         if cell.state == SiloEverywhere.STATE_OPEN then
             cells[#cells + 1] = cell
             if cell.level >= SiloEverywhere.FRINGE_LEVEL then
@@ -1322,8 +1689,9 @@ function SiloEverywhere.coverPile(key, connection)
         cell.g = groupId
         cell.o = output ~= FillType.SILAGE and output or nil
         cell.i = input
+        markDirty(cellKey(cell.ix, cell.iz))
     end
-    markDirty()
+    touchActivity()
     SiloEverywhere.sendMessage(connection, "se_covered")
 end
 
@@ -1337,7 +1705,7 @@ function SiloEverywhere.openPile(key, connection)
 
     local total, spoiled = 0, 0
     local openedGroups = {}
-    for _, cell in ipairs(SiloEverywhere.getPile(key)) do
+    for _, cell in ipairs(SiloEverywhere.getActionPile(key)) do
         if cell.state == SiloEverywhere.STATE_FERMENTED then
             total = total + 1
             if cell.g ~= nil then
@@ -1355,6 +1723,7 @@ function SiloEverywhere.openPile(key, connection)
             end
             changeCellFillType(cell, FillType.TARP, target)
             cell.state = SiloEverywhere.STATE_SILAGE
+            markDirty(cellKey(cell.ix, cell.iz))
         end
     end
     if total == 0 then
@@ -1368,7 +1737,7 @@ function SiloEverywhere.openPile(key, connection)
             SiloEverywhere.returnSacks(group, connection)
         end
     end
-    markDirty()
+    touchActivity()
     SiloEverywhere.sendMessage(connection, "se_opened")
     local percent = math.floor(spoiled / total * 100 + 0.5)
     if percent > 0 then
@@ -1381,7 +1750,7 @@ end
 function SiloEverywhere.uncoverPile(key, connection)
     local total = 0
     local openedGroups = {}
-    for _, cell in ipairs(SiloEverywhere.getPile(key)) do
+    for _, cell in ipairs(SiloEverywhere.getActionPile(key)) do
         if cell.state == SiloEverywhere.STATE_COVERED then
             total = total + 1
             if cell.g ~= nil then
@@ -1394,6 +1763,7 @@ function SiloEverywhere.uncoverPile(key, connection)
             cell.o = nil
             cell.i = nil
             cell.fresh = nil
+            markDirty(cellKey(cell.ix, cell.iz))
         end
     end
     if total == 0 then
@@ -1406,7 +1776,7 @@ function SiloEverywhere.uncoverPile(key, connection)
             SiloEverywhere.returnSacks(group, connection)
         end
     end
-    markDirty()
+    touchActivity()
     SiloEverywhere.sendMessage(connection, "se_uncovered")
 end
 
@@ -1422,6 +1792,7 @@ function SiloEverywhere.requestAction(key, action, connection)
         SiloEverywhere.uncoverPile(key, connection)
     end
     SiloEverywhere.infoTimer = 0
+    touchActivity()
 end
 
 function SiloEverywhere.sendAction(info)
@@ -1440,13 +1811,13 @@ function SiloEverywhere:onHourChanged()
         return
     end
     local limit = SiloEverywhere.getFermentHours()
-    for _, cell in pairs(SiloEverywhere.cells) do
+    for key, cell in pairs(SiloEverywhere.cells) do
         if cell.state == SiloEverywhere.STATE_COVERED then
             cell.ferm = cell.ferm + 1
             if cell.ferm >= limit then
                 cell.state = SiloEverywhere.STATE_FERMENTED
             end
-            markDirty()
+            markDirty(key)
         end
     end
 end
@@ -1515,11 +1886,27 @@ function SiloEverywhere.updateSync(dt)
         return
     end
 
-    if SiloEverywhere.syncDirty or SiloEverywhere.syncResend >= SiloEverywhere.SYNC_RESEND then
+    -- only the changed cells go out (delta); a full snapshot rarely as a safety net and to clients that join (SiloEverywhereRequestEvent)
+    if SiloEverywhere.syncResend >= SiloEverywhere.SYNC_RESEND and next(SiloEverywhere.cells) ~= nil then
         SiloEverywhere.syncTimer = 0
         SiloEverywhere.syncResend = 0
         SiloEverywhere.syncDirty = false
-        g_server:broadcastEvent(SiloEverywhereSyncEvent.new(), false)
+        SiloEverywhere.changed = {}
+        g_server:broadcastEvent(SiloEverywhereSyncEvent.new(true), false)
+    elseif SiloEverywhere.syncDirty then
+        SiloEverywhere.syncTimer = 0
+        SiloEverywhere.syncDirty = false
+        local keys = {}
+        for key in pairs(SiloEverywhere.changed) do
+            keys[#keys + 1] = key
+        end
+        SiloEverywhere.changed = {}
+        if #keys > SiloEverywhere.SYNC_MAX_CELLS then
+            SiloEverywhere.syncResend = 0
+            g_server:broadcastEvent(SiloEverywhereSyncEvent.new(true), false)
+        else
+            g_server:broadcastEvent(SiloEverywhereSyncEvent.new(false, keys), false)
+        end
     end
 end
 
@@ -1530,6 +1917,12 @@ function SiloEverywhere:update(dt)
 
     if g_currentMission:getIsClient() then
         SiloEverywhere.updateInfo(dt)
+    end
+
+    if g_server == nil and not SiloEverywhere.requested and g_client ~= nil and SiloEverywhereRequestEvent ~= nil then
+        -- joined a game: ask the server once for all heaps (afterwards only the changes come)
+        SiloEverywhere.requested = true
+        g_client:getServerConnection():sendEvent(SiloEverywhereRequestEvent.new())
     end
 
     if g_server ~= nil and not SiloEverywhere.loaded then
@@ -1546,7 +1939,8 @@ function SiloEverywhere:update(dt)
     SiloEverywhere.processTips()
 
     SiloEverywhere.scanTimer = SiloEverywhere.scanTimer + dt
-    if SiloEverywhere.scanTimer >= SiloEverywhere.SCAN_INTERVAL then
+    local idle = (g_time or 0) - SiloEverywhere.lastActivity > SiloEverywhere.IDLE_AFTER
+    if SiloEverywhere.scanTimer >= (idle and SiloEverywhere.SCAN_INTERVAL_IDLE or SiloEverywhere.SCAN_INTERVAL) then
         SiloEverywhere.scanTimer = 0
         SiloEverywhere.scan()
     end
@@ -1624,6 +2018,10 @@ function SiloEverywhere:deleteMap()
     SiloEverywhere.activatableAdded = false
     SiloEverywhere.cells = {}
     SiloEverywhere.keys = {}
+    SiloEverywhere.changed = {}
+    SiloEverywhere.bounds = nil
+    SiloEverywhere.requested = false
+    SiloEverywhere.lastActivity = -math.huge
     SiloEverywhere.pendingTips = {}
     SiloEverywhere.silos = {}
     SiloEverywhere.loaded = false

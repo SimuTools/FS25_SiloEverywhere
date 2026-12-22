@@ -14,8 +14,10 @@ F.WALL_THICK = 1.2             -- segment thickness (frameWall.i3d), the wall si
 F.MARGIN = 0.75                -- free space around the heap when the frame is fitted
 F.PULL_INTERVAL = 1000         -- ms between pull-back passes
 F.PULL_DEPTH = 2.5             -- strip outside the frame that is checked (m)
-F.DEEP_DEPTH = 15              -- once after a frame was set / changed: everything up to 15 m outside goes back in
+F.DEEP_DEPTH = 4               -- once after a frame was set / changed: material up to 4 m outside goes back in (never further: neighbour silos)
 F.PULL_MIN = 5                 -- litres below which nothing is moved
+F.pending = {}                 -- [frame id][fill type] = litres taken from outside that could not be tipped inside yet (never lost)
+F.stats = { moved = 0, held = 0 }
 F.CHECK_INTERVAL = 10000       -- ms between "frame still has a heap" checks
 F.DRAW_RADIUS = 40
 F.LEN_SPEED = 4                -- m/s while a key is held
@@ -52,6 +54,9 @@ local function getText(name)
     return g_i18n:getText(name, SiloEverywhere.modName)
 end
 
+local flushPending
+local heapTop
+
 local function frameAxes(f)
     local ux, uz = math.cos(f.ry), math.sin(f.ry)
     return ux, uz, -uz, ux
@@ -87,9 +92,9 @@ function F.getFrameAt(x, z, grow)
     return nil
 end
 
--- fit an oriented rectangle around a heap (cells of SiloEverywhere.getPile)
-function F.fitToPile(startKey)
-    local pile = SiloEverywhere.getPile(startKey)
+-- fit an oriented rectangle around a heap (cells of SiloEverywhere.getPile, or a list of {ix, iz} cells)
+function F.fitToPile(startKey, cells)
+    local pile = cells or SiloEverywhere.getPile(startKey)
     if #pile == 0 then
         return nil
     end
@@ -258,6 +263,7 @@ function F.setFrame(id, x, z, ry, len, wid)
     F.frames[id] = f
     F.createWalls(f)
     SiloEverywhere.syncDirty = true
+    SiloEverywhere.adoptFrame(f)
     return id
 end
 
@@ -268,6 +274,12 @@ function F.removeFrame(id)
     end
     F.deleteWalls(f)
     F.frames[id] = nil
+    if F.pending[id] ~= nil and g_server ~= nil then
+        SiloEverywhere.isPulling = true
+        flushPending(f, true)
+        SiloEverywhere.isPulling = false
+        F.pending[id] = nil
+    end
     SiloEverywhere.syncDirty = true
 end
 
@@ -298,7 +310,7 @@ end
 
 ------------------------------------------------------------------------------------------------ pull-back (server)
 
-local function heapTop(x, z)
+function heapTop(x, z)
     local y = getTerrainHeightAtWorldPos(g_terrainNode, x, 0, z)
     local h = DensityMapHeightUtil.getHeightAtWorldPos(x, y, z)
     return (h ~= nil and h > y) and h or y
@@ -312,6 +324,18 @@ local function pullEdge(f, a, b, ox, oz, depth)
     local stepX, stepZ = ex / n, ez / n
     local d = depth or F.PULL_DEPTH
     local inner = math.min(f.len, f.wid) / 2
+    -- quick check of the whole strip first: nothing outside this edge -> no per-metre queries (server load)
+    local any = false
+    for _, fillType in ipairs(SiloEverywhere.getInputTypes()) do
+        local level = DensityMapHeightUtil.getFillLevelAtArea(fillType, a[1], a[2], b[1], b[2], a[1] + ox * d, a[2] + oz * d) or 0
+        if level > F.PULL_MIN then
+            any = true
+            break
+        end
+    end
+    if not any then
+        return
+    end
     for k = 0, n - 1 do
         local x0, z0 = a[1] + stepX * k, a[2] + stepZ * k
         -- never reach into a neighbouring frame: the strip ends where another frame (incl. its wall) begins
@@ -325,6 +349,9 @@ local function pullEdge(f, a, b, ox, oz, depth)
                     hit = true
                     break
                 end
+            end
+            if not hit and SiloEverywhere.isInsideBunkerSilo(px, pz) then         -- a bunker silo next to the frame keeps its material
+                hit = true
             end
             if hit then
                 dk = t - 0.25
@@ -347,9 +374,11 @@ local function pullEdge(f, a, b, ox, oz, depth)
                         local y = heapTop(sx, sz)
                         dropped = dropped + (DensityMapHeightUtil.tipToGroundAroundLine(nil, removed - dropped, fillType, sx, y, sz, tx, y, tz, 0, 1.2, nil, false, nil, false) or 0)
                     end
-                    if dropped < removed then                                  -- nothing gets lost: the rest goes back where it was
-                        local ry = getTerrainHeightAtWorldPos(g_terrainNode, x0 + ox, 0, z0 + oz)
-                        DensityMapHeightUtil.tipToGroundAroundLine(nil, removed - dropped, fillType, x0 + ox, ry, z0 + oz, x0 + ox + stepX, ry, z0 + oz + stepZ, 0, 1.2, nil, false, nil, false)
+                    F.stats.moved = F.stats.moved + dropped
+                    if dropped < removed - 0.01 then
+                        -- nothing gets lost: the rest is kept for this frame and tipped inside on the next passes
+                        -- (never 'back outside': 1 m outside the line is the frame wall, tip collision drops nothing there)
+                        F.addPending(f, fillType, removed - dropped)
                     end
                 end
             end
@@ -357,9 +386,67 @@ local function pullEdge(f, a, b, ox, oz, depth)
     end
 end
 
+function F.addPending(f, fillType, amount)
+    local p = F.pending[f.id]
+    if p == nil then
+        p = {}
+        F.pending[f.id] = p
+    end
+    p[fillType] = (p[fillType] or 0) + amount
+    F.stats.held = F.stats.held + amount
+end
+
+local function tipLine(fillType, amount, sx, sz, tx, tz)
+    local y = heapTop((sx + tx) / 2, (sz + tz) / 2)
+    return DensityMapHeightUtil.tipToGroundAroundLine(nil, amount, fillType, sx, y, sz, tx, y, tz, 0, 1.2, nil, false, nil, false) or 0
+end
+
+-- tip kept litres inside the frame: along the long middle line, piece by piece (the lowest spots take the most)
+function flushPending(f, all)
+    local p = F.pending[f.id]
+    if p == nil then
+        return
+    end
+    local ux, uz, vx, vz = frameAxes(f)
+    local half = math.max(0.5, f.len / 2 - 1)
+    local n = math.max(1, math.floor(half * 2 / 2))
+    for fillType, amount in pairs(p) do
+        local rest = amount
+        for _, side in ipairs({ 0, -0.25, 0.25 }) do
+            for k = 0, n - 1 do
+                if rest <= 0.01 then
+                    break
+                end
+                local t0 = -half + (k / n) * half * 2
+                local t1 = -half + ((k + 1) / n) * half * 2
+                local ox, oz = vx * f.wid * side, vz * f.wid * side
+                local share = all and rest or math.max(rest / (n - k), math.min(rest, 50))
+                local dropped = tipLine(fillType, math.min(share, rest), f.x + ux * t0 + ox, f.z + uz * t0 + oz, f.x + ux * t1 + ox, f.z + uz * t1 + oz)
+                rest = rest - dropped
+                F.stats.moved = F.stats.moved + dropped
+            end
+        end
+        p[fillType] = rest > 0.01 and rest or nil
+    end
+    if next(p) == nil then
+        F.pending[f.id] = nil
+    end
+end
+
+function F.getPendingTotal()
+    local total = 0
+    for _, p in pairs(F.pending) do
+        for _, amount in pairs(p) do
+            total = total + amount
+        end
+    end
+    return total
+end
+
 function F.pullBack()
     SiloEverywhere.isPulling = true
     for _, f in pairs(F.frames) do
+        flushPending(f)
         local depth = f.deep and F.DEEP_DEPTH or F.PULL_DEPTH
         f.deep = nil
         local corners = F.getCorners(f)
@@ -393,17 +480,15 @@ function F.checkFrames()
             end
         end
         if has then
-            f.hadCells = true
-        elseif f.hadCells then
-            F.removeFrame(id)
+            f.hadCells = true                                                 -- frames stay when empty: the silo place is used again
         end
     end
 end
 
 -- automatic frame: first compaction on a heap without a frame
 function F.autoCheck()
-    if not F.autoFrame then
-        return
+    if true then
+        return                                                               -- frame-only: the player sets the frame first
     end
     local c = SiloEverywhere.CELL
     for key, cell in pairs(SiloEverywhere.cells) do
@@ -429,8 +514,9 @@ function F.startEdit()
     if f ~= nil then
         F.edit = { id = id, x = f.x, z = f.z, ry = f.ry, len = f.len, wid = f.wid }
     else
-        local key = nearestCellKey(x, z, SiloEverywhere.INFO_RADIUS + 5)
-        local fit = key ~= nil and F.fitToPile(key) or nil
+        -- material already lying on the ground (no silo heap without a frame): fit the new frame around it
+        local ground = SiloEverywhere.getGroundPile(x, z, 8)
+        local fit = #ground > 0 and F.fitToPile(nil, ground) or nil
         if fit ~= nil then
             F.edit = { id = 0, x = fit.x, z = fit.z, ry = fit.ry, len = fit.len, wid = fit.wid }
         else
@@ -457,8 +543,8 @@ function F.onEditAction(kind, sign)
     elseif kind == "side" then
         e.x, e.z = e.x + vx * sign * F.MOVE_SPEED * dt, e.z + vz * sign * F.MOVE_SPEED * dt
     elseif kind == "fit" then
-        local key = nearestCellKey(e.x, e.z, math.max(e.len, e.wid))
-        local fit = key ~= nil and F.fitToPile(key) or nil
+        local ground = SiloEverywhere.getGroundPile(e.x, e.z, math.max(e.len, e.wid) / 2, e.id)
+        local fit = #ground > 0 and F.fitToPile(nil, ground) or nil
         if fit ~= nil then
             e.x, e.z, e.ry, e.len, e.wid = fit.x, fit.z, fit.ry, fit.len, fit.wid
         end
@@ -534,7 +620,7 @@ function F.updateActions()
             F.actionIds[name] = id
         end
     end
-    add("SE_FRAME", function() F.onToggle() end, false, mode == "far")
+    add("SE_FRAME", function() F.onToggle() end, false, false)              -- frame first: always shown on foot
     if mode == "edit" then
         for _, a in ipairs(EDIT_ACTIONS) do
             local kind, sign = a[2], a[3]
@@ -665,7 +751,19 @@ function F.update(dt)
     if F.pullTimer >= F.PULL_INTERVAL then
         F.pullTimer = 0
         if next(F.frames) ~= nil then
-            F.pullBack()
+            -- only while somebody works at a heap (tipping, rolling, an action) or right after a frame was set
+            local active = (g_time or 0) - (SiloEverywhere.lastActivity or 0) <= SiloEverywhere.IDLE_AFTER
+            if not active then
+                for _, f in pairs(F.frames) do
+                    if f.deep or F.pending[f.id] ~= nil then
+                        active = true
+                        break
+                    end
+                end
+            end
+            if active then
+                F.pullBack()
+            end
         end
     end
     F.checkTimer = F.checkTimer + dt
@@ -734,6 +832,16 @@ function F.save(xml)
         setXMLFloat(xml, key .. "#len", f.len)
         setXMLFloat(xml, key .. "#wid", f.wid)
         setXMLBool(xml, key .. "#hadCells", f.hadCells == true)
+        local j = 0
+        for fillType, amount in pairs(F.pending[f.id] or {}) do
+            local name = g_fillTypeManager:getFillTypeNameByIndex(fillType)
+            if name ~= nil and amount > 0.01 then
+                local pk = string.format("%s.pending(%d)", key, j)
+                setXMLString(xml, pk .. "#fillType", name)
+                setXMLFloat(xml, pk .. "#liters", amount)
+                j = j + 1
+            end
+        end
         i = i + 1
     end
 end
@@ -751,6 +859,20 @@ function F.load(xml)
         F.setFrame(id, getXMLFloat(xml, key .. "#x") or 0, getXMLFloat(xml, key .. "#z") or 0, getXMLFloat(xml, key .. "#ry") or 0,
             getXMLFloat(xml, key .. "#len") or 20, getXMLFloat(xml, key .. "#wid") or 8)
         F.frames[id].hadCells = getXMLBool(xml, key .. "#hadCells") == true
+        local j = 0
+        while true do
+            local pk = string.format("%s.pending(%d)", key, j)
+            local name = getXMLString(xml, pk .. "#fillType")
+            if name == nil then
+                break
+            end
+            local fillType = g_fillTypeManager:getFillTypeIndexByName(name)
+            local amount = getXMLFloat(xml, pk .. "#liters") or 0
+            if fillType ~= nil and amount > 0.01 then
+                F.addPending(F.frames[id], fillType, amount)
+            end
+            j = j + 1
+        end
         i = i + 1
     end
 end
@@ -782,9 +904,11 @@ function F.readStream(streamId)
 end
 
 function F.deleteMap()
-    removeConsoleCommand("seAutoFrame")
     removeConsoleCommand("seShowFrames")
+    removeConsoleCommand("seFrameStats")
     F.removeActions()
+    F.pending = {}
+    F.stats = { moved = 0, held = 0 }
     for _, f in pairs(F.frames) do
         F.deleteWalls(f)
     end
@@ -858,8 +982,13 @@ function F.consoleAuto(_, value)
     return "Silo Everywhere: automatic frame " .. tostring(F.autoFrame)
 end
 
+function F.consoleStats()
+    return string.format("Silo Everywhere: %.0f l put back into frames, %.0f l kept for later, %.0f l waiting now",
+        F.stats.moved, F.stats.held, F.getPendingTotal())
+end
+
 function F.loadMap()
     F.loadSettings()
     addConsoleCommand("seShowFrames", "Silo Everywhere: show the line of confirmed silo frames (true/false)", "consoleShow", F)
-    addConsoleCommand("seAutoFrame", "Silo Everywhere: automatic frame on the first compaction pass (true/false, host only)", "consoleAuto", F)
+    addConsoleCommand("seFrameStats", "Silo Everywhere: litres put back into frames since loading, litres still waiting", "consoleStats", F)
 end

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8" standalone="no" ?>
+<!-- Silo Everywhere: ground type for SILO_GRASS (lies like chaff: 1000 l = 1 m3) - only loaded together with siloGrass_fillType.xml -->
+<map>
+    <densityMapHeightTypes firstChannel="0" numChannels="6">
+        <densityMapHeightType fillTypeName="SILO_GRASS" maxSurfaceAngle="40" fillToGroundScale="1.0" allowsSmoothing="true">
+            <collision scale="0.7" baseOffset="0.0" minOffset="0.20" maxOffset="0.60" />
+        </densityMapHeightType>
+    </densityMapHeightTypes>
+</map>

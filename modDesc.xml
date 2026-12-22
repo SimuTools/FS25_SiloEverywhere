@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
-<modDesc descVersion="116">
+<modDesc descVersion="117">
     <author>SimuTools</author>
     <version>1.0.0.0</version>
     <title>
@@ -9,12 +9,14 @@
     <description>
         <en><![CDATA[Silo Everywhere
 
-Make silage wherever you want - no bunker silo and nothing to place beforehand.
-Just tip your chaff on the ground, compact the heap, cover it and let the silage ferment.
+Make silage wherever you want - no bunker silo needed.
+Set a silo frame, tip your chaff into it, compact the heap, cover it and let the silage ferment.
 
 How it works
 
-Tipping: Simply unload corn or grass chaff on the ground. The heap is detected automatically.
+Silo frame first: On foot press Ctrl+R. The frame appears in front of you, adjust it with the numpad and confirm it. Only material inside a frame becomes a silo heap, so a mowed meadow never turns into a silo. You can change the frame at any time.
+
+Tipping: Unload corn chaff or grass into the frame. Grass tipped into a frame becomes silo grass (like in a bunker silo) and needs much less space.
 
 Compacting: Drive over the heap with a tractor, wheel loader or roller.
 The heavier the vehicle and the more often you drive over it, the better the compaction.
@@ -26,8 +28,7 @@ Covering: Get out of the vehicle, walk up to the heap and press the R key to cov
 While the heap is still fermenting you can take the tarp off again with R. The fermentation is lost then, the heap is raw material again (the compaction stays).
 
 Silo frame
-Press Ctrl+R at the heap to put a frame around it and adjust it with the numpad.
-Ctrl+R also works without a heap: the frame is placed in front of you, so you can set up the silo before the first load is tipped.
+Press Ctrl+R next to a frame to change it. An empty frame stays, so you can use the silo place again. A heap that already lies on the ground is taken over when you set a frame around it (numpad 5 fits the frame to it).
 The console command seShowFrames hides or shows the line of confirmed frames.
 
 Works with Real Silage
@@ -38,12 +39,14 @@ Compatible with Advanced Silage Types
 Map fruits: the mod reads what the bunker silos of the map turn into silage and also finds map fill types by name (e.g. GRASS_WINDROW -> SILO_GRASS). The console command seMappings shows the active list.]]></en>
         <de><![CDATA[Silo Überall
 
-Silage herstellen, wo du willst – ganz ohne Fahrsilo und ohne vorher etwas platzieren zu müssen.
-Kipp dein Häckselgut einfach auf den Boden, verdichte den Haufen, deck ihn ab und lass die Silage gären.
+Silage herstellen, wo du willst – ganz ohne Fahrsilo.
+Setz einen Silo-Rahmen, kipp dein Häckselgut hinein, verdichte den Haufen, deck ihn ab und lass die Silage gären.
 
 So funktioniert's
 
-Kippen: Lade Mais- oder Grassilagegut einfach auf dem Boden ab. Der Haufen wird automatisch erkannt.
+Zuerst der Silo-Rahmen: Drück zu Fuß Strg+R. Der Rahmen erscheint vor dir, pass ihn mit dem Ziffernblock an und bestätige ihn. Nur Material im Rahmen wird zum Silohaufen, eine gemähte Wiese wird also nie zum Silo. Du kannst den Rahmen jederzeit ändern.
+
+Kippen: Lade Maishäcksel oder Gras in den Rahmen. Gras im Rahmen wird zu Silogras (wie im Fahrsilo) und braucht viel weniger Platz.
 
 Verdichten: Fahr mit dem Traktor, Radlader oder einer Walze über den Haufen.
 Je schwerer das Fahrzeug und je öfter du darüberfährst, desto besser wird die Verdichtung.
@@ -55,8 +58,7 @@ Abdecken: Steig aus, geh an den Haufen und drücke die Taste R zum Abdecken (ab 
 Solange der Haufen noch gärt, kannst du die Plane mit R wieder abnehmen. Die Gärung geht dabei verloren, der Haufen ist wieder Rohmaterial (die Verdichtung bleibt).
 
 Silo-Rahmen
-Mit Strg+R am Haufen setzt du einen Rahmen darum und passt ihn mit dem Ziffernblock an.
-Strg+R geht auch ohne Haufen: Der Rahmen erscheint vor dir, so kannst du das Silo schon vor der ersten Fuhre anlegen.
+Mit Strg+R neben einem Rahmen änderst du ihn. Ein leerer Rahmen bleibt stehen, so kannst du den Siloplatz wieder benutzen. Ein Haufen, der schon auf dem Boden liegt, wird übernommen, wenn du einen Rahmen darum setzt (Ziffernblock 5 passt den Rahmen an).
 Mit dem Konsolenbefehl seShowFrames blendest du die Linie bestätigter Rahmen aus oder ein.
 
 Funktioniert mit Real Silage
@@ -69,6 +71,10 @@ Kartenfrüchte: Die Mod liest aus den Fahrsilos der Karte, was dort zu Silage wi
     <iconFilename>icon_SiloEverywhere.dds</iconFilename>
     <multiplayer supported="true"/>
     <l10n>
+        <text name="fillType_siloGrass">
+            <en>Silo grass</en>
+            <de>Silogras</de>
+        </text>
         <text name="se_cover">
             <en>Cover silage heap</en>
             <de>Silagehaufen abdecken</de>
